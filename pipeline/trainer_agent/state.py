@@ -1,0 +1,56 @@
+"""Workspace state container and CSV reader for the autonomous Trainer agent."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import gzip
+from pathlib import Path
+from typing import Any
+
+from pipeline.workspace.store import SharedRepository
+
+
+def _open_csv(path: Path):
+    if path.name.endswith(".gz"):
+        return gzip.open(path, "rt", encoding="utf-8", newline="")
+    return path.open("r", encoding="utf-8", newline="")
+
+
+@dataclass
+class TrainerWorkspaceState:
+    run_root: Path
+    default_release_root: Path | None = None
+    default_experiment_root: Path | None = None
+    default_embeddings_root: Path | None = None
+    default_tcr_rankings_path: Path | None = None
+    default_asset_root: Path | None = None
+    shared_repo: SharedRepository | None = None
+    allow_execute: bool = False
+    inspected_releases: list[dict[str, Any]] = field(default_factory=list)
+    materialized_workspaces: list[dict[str, Any]] = field(default_factory=list)
+    partition_checks: list[dict[str, Any]] = field(default_factory=list)
+    dispatches: list[dict[str, Any]] = field(default_factory=list)
+    benchmark_audits: list[dict[str, Any]] = field(default_factory=list)
+    generated_embeddings_path: Path | None = None
+    generated_tcr_rankings_path: Path | None = None
+    latest_checkpoint_path: Path | None = None
+    latest_pair_count: int = 0
+    repository_synced: bool = False
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "inspected_release_count": len(self.inspected_releases),
+            "materialized_workspace_count": len(self.materialized_workspaces),
+            "partition_check_count": len(self.partition_checks),
+            "dispatch_count": len(self.dispatches),
+            "benchmark_audit_count": len(self.benchmark_audits),
+            "generated_embeddings_path": str(self.generated_embeddings_path)
+            if self.generated_embeddings_path
+            else None,
+            "generated_tcr_rankings_path": str(self.generated_tcr_rankings_path)
+            if self.generated_tcr_rankings_path
+            else None,
+            "repository_synced": self.repository_synced,
+            "shared_repository_bound": self.shared_repo is not None,
+            "allow_execute": self.allow_execute,
+        }
