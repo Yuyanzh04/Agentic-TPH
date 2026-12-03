@@ -1,0 +1,11 @@
+[gate]
+minimum_confidence = 0.50
+
+[normalization]
+cdr3 = "strip_upper_only"
+mhc = "pan_mhc_explicit_resolution_only"
+mhc_ii_partner_inference = false
+
+[consumers]
+trainer_strict_negative_as_baseline = false
+recommendation_requires_tcr = false
