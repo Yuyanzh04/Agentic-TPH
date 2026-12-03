@@ -1,0 +1,33 @@
+[project]
+name = "agentic-tph"
+version = "1.0.0"
+description = "Continual evolution of TCR-pMHC binding prediction with a multi-agent virtual dry-wet loop"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11,<3.13"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+addopts = "--strict-markers"
+markers = [
+  "core: shared runtime, prediction, or structural tests",
+  "curator: Curator collection, normalization, provenance, and source tests",
+  "trainer: Trainer data, split, negative-sampling, and predictor loop tests",
+  "recommendation: Recommender ranking, report, and delivery tests",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = ["data", "runs", ".venv"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/**/*.py" = ["E402"]
