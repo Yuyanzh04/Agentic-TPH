@@ -173,7 +173,13 @@ def _support_review_rows(support_path: Path | None, by_id: Mapping[str, Mapping]
     rows: list[dict] = []
     for receipt in _rows(support_path):
         status = str(receipt.get("status") or "").strip().lower()
-        if status not in {"contradicted", "insufficient_evidence"}:
+        if status not in {
+            "contradicted",
+            "insufficient_evidence",
+            "source_content_mismatch",
+            "source_link_missing",
+            "direct_extraction_unlinked",
+        }:
             continue
         record_id = str(receipt.get("observation_id") or receipt.get("record_id") or "")
         if not record_id:
@@ -186,7 +192,7 @@ def _support_review_rows(support_path: Path | None, by_id: Mapping[str, Mapping]
             {
                 "review_id": f"support:{record_id}:{status}",
                 "kind": "extraction_source_mismatch"
-                if status == "contradicted"
+                if status in {"contradicted", "source_content_mismatch"}
                 else "source_support_incomplete",
                 "record_ids": [record_id],
                 "source_parts": parts,
@@ -321,19 +327,39 @@ def write_scientific_review(
 
 
 def consumer_views(
-    root: Path, normalized_path: Path, *, task: str, uncertain_pair_policy: str = "exclude"
+    root: Path,
+    normalized_path: Path,
+    *,
+    task: str,
+    uncertain_pair_policy: str = "exclude",
+    conflicts_path: Path | None = None,
 ) -> dict:
     """Project only the consumer profile selected by the explicit Curator task."""
     if uncertain_pair_policy not in {"exclude", "include_flagged"}:
         raise ValueError("uncertain_pair_policy must be exclude or include_flagged")
     selected_task = task_contract(task)
     rows = _rows(normalized_path)
+    conflicted_record_ids: set[str] = set()
+    if conflicts_path is not None and conflicts_path.is_file():
+        for conflict in _rows(conflicts_path):
+            if conflict.get("kind") in {
+                "outcome_disagreement",
+                "duplicate_disagreement",
+                "intra_group_inconsistent",
+            }:
+                for rid in conflict.get("records", conflict.get("record_ids", [])):
+                    if str(rid).strip():
+                        conflicted_record_ids.add(str(rid).strip())
     report = {}
     consumer = "trainer" if selected_task.requires_tcr_pair else "recommendation"
     filename = "eligible_records.jsonl" if consumer == "trainer" else "interest_records.jsonl"
     for consumer, filename in ((consumer, filename),):
 
         def eligible(row):
+            if str(row.get("observation_id") or "") in conflicted_record_ids:
+                return False
+            if row.get("manual_review_pending") or row.get("review_flags"):
+                return False
             if not row.get("consumer_admission", {}).get(consumer, {}).get("eligible"):
                 return False
             if row.get("record_support", {}).get("status") not in {
@@ -502,7 +528,11 @@ def finalize_science(
         support_path=support_path,
     )
     consumers = consumer_views(
-        delivery_root, normalized_path, task=task, uncertain_pair_policy=uncertain_pair_policy
+        delivery_root,
+        normalized_path,
+        task=task,
+        uncertain_pair_policy=uncertain_pair_policy,
+        conflicts_path=conflict_path,
     )
     delivery_status = (
         "partial"

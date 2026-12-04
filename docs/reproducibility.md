@@ -30,12 +30,12 @@ data/repro_bundle/
 │   ├── external/                       # Fig. 3 & Extended Data Fig. 2b,c (immrep23_level3.csv, immrep25_level3.csv)
 │   └── pan_mhc_11_compositions/        # Fig. 4 & Extended Data Table 2 (all 11 MHC domain compositions)
 ├── checkpoints/                        # Fine-tuned 3-seed ESM2-150M checkpoints + resolved_config.json
-│   ├── longitudinal/{hitph,tph25,tph26}_level{3,4}_seed{42,43,44}/
-│   └── pan_mhc_11/{composition}_seed{42,43,44}/
-└── recommender_benchmark/              # Fig. 5 & Extended Data Figs. 4–5
-    ├── author_histories.json           # 28,915 canonical researchers across 3,125 studies
+│   ├── longitudinal/{hitph,tph25,tph26}_level{3,4}_seed{1559874338,590526454,1675157519}/
+│   └── pan_mhc_11/{composition}_seed{1559874338,590526454,1675157519}/
+└── recommender_benchmark/              # De-identified pMHC catalog & representations (zero personal contact/email PII)
+    ├── author_histories.json           # De-identified canonical researcher-pMHC trajectories (no personal contact fields)
     ├── candidate_targets.json          # 21,051 sequence-resolved pMHC targets with 34-aa pseudosequences
-    ├── pmhc_embeddings_layer30.npz     # 640-d layer-30 pMHC representations
+    ├── pmhc_embeddings_layer30.npz     # 640-d fine-tuned layer-30 pMHC representations
     └── tcr_rankings.jsonl              # Strictly domain-isolated top-3 paired TCR clonotype rankings
 ```
 
@@ -71,11 +71,11 @@ python -m pipeline.curator_agent \
 
 ### B. Longitudinal Scaling, Source Ablations, `IMMREP23`/`IMMREP25` & Multi-Seed Summary (Fig. 3, Extended Data Fig. 2a–d)
 
-Train across `n = 3` seeds (`42`, `43`, `44`), evaluate every checkpoint across all unseen-peptide edit-distance shells (`d1`, `d2`, `dge3`), `IMMREP23`, and `IMMREP25`, then aggregate arithmetic `mean ± s.d.` via `summarize-seeds`:
+Train across `n = 3` seeds (`1559874338`, `590526454`, `1675157519`), evaluate every checkpoint across all unseen-peptide edit-distance shells (`d1`, `d2`, `dge3`), `IMMREP23`, and `IMMREP25`, then aggregate arithmetic `mean ± s.d.` via `summarize-seeds`:
 
 ```bash
 for RELEASE in hitph tph25 tph26; do
-  for SEED in 42 43 44; do
+  for SEED in 1559874338 590526454 1675157519; do
     OUT_DIR="./runs/longitudinal/${RELEASE}_l3_seed${SEED}"
     python scripts/run_trainer_native.py train \
       --data-dir "./data/repro_bundle/splits/longitudinal/${RELEASE}_level3" \
@@ -100,7 +100,7 @@ for RELEASE in hitph tph25 tph26; do
 
   for BENCH in unseen_d1 unseen_d2 unseen_dge3 immrep23 immrep25; do
     python scripts/run_trainer_native.py summarize-seeds \
-      --eval-jsons ./runs/longitudinal/${RELEASE}_l3_seed{42,43,44}/eval_${BENCH}.json \
+      --eval-jsons ./runs/longitudinal/${RELEASE}_l3_seed{1559874338,590526454,1675157519}/eval_${BENCH}.json \
       --output-json "./runs/longitudinal/summary_${RELEASE}_${BENCH}.json"
   done
 done
@@ -118,7 +118,7 @@ for COMP in human_I human_II nonhuman_I nonhuman_II human_I__human_II human_I__n
   if [[ "${COMP}" == "human_I" || "${COMP}" == "nonhuman_I" || "${COMP}" == "human_I__nonhuman_I" ]]; then
     PEP_LEN=13
   fi
-  for SEED in 42 43 44; do
+  for SEED in 1559874338 590526454 1675157519; do
     OUT_DIR="./runs/pan_mhc/${COMP}_seed${SEED}"
     python scripts/run_trainer_native.py train \
       --data-dir "./data/repro_bundle/splits/pan_mhc_11_compositions/${COMP}" \
@@ -144,22 +144,22 @@ for COMP in human_I human_II nonhuman_I nonhuman_II human_I__human_II human_I__n
     if [[ "${PEP_LEN}" == "13" && "${DOM}" == *_II ]]; then continue; fi
     for STRATUM in d0 d1 d2 dge3; do
       python scripts/run_trainer_native.py summarize-seeds \
-        --eval-jsons ./runs/pan_mhc/${COMP}_seed{42,43,44}/eval_${DOM}_${STRATUM}.json \
+        --eval-jsons ./runs/pan_mhc/${COMP}_seed{1559874338,590526454,1675157519}/eval_${DOM}_${STRATUM}.json \
         --output-json "./runs/pan_mhc/summary_${COMP}_on_${DOM}_${STRATUM}.json"
     done
   done
 done
 ```
 
-### D. Layer-30 pMHC Embeddings, Strictly Domain-Isolated TCR Ranking & Recommender Benchmarks (Fig. 5, Extended Data Figs. 4–5)
+### D. Layer-30 pMHC Embeddings, Strictly Domain-Isolated TCR Ranking & Autonomous Recommender Agent
 
-Pass the full multi-domain release directory (`./data/repro_bundle/tph26/release`, or multiple domain CSVs) to `--tcr-pool`. `rank-tcrs` enforces strict MHC-domain isolation (`human_I`, `human_II`, `nonhuman_I`, `nonhuman_II`): candidate TCR clonotypes are scored exclusively within each target's matching MHC domain, and any target whose MHC domain has no clonotypes in the supplied pool receives `top_rows: []` with `pool_status: "no_matching_domain_clonotypes"` (never cross-species or cross-class fallback):
+Pass the full multi-domain release directory (`./data/repro_bundle/tph26/release`, or multiple domain CSVs) to `--tcr-pool`. `rank-tcrs` enforces strict MHC-domain isolation (`human_I`, `human_II`, `nonhuman_I`, `nonhuman_II`): candidate TCR clonotypes are scored exclusively within each target's matching MHC domain, and any target whose MHC domain has no clonotypes in the supplied pool receives `top_rows: []` with `pool_status: "no_matching_domain_clonotypes"` (never cross-species or cross-class fallback). To protect investigator privacy and prevent unsolicited outreach, no personal contact or email records are distributed; `pipeline.recommender_agent` operates over user-supplied or de-identified workspace histories and verified 640-d fine-tuned layer-30 representations:
 
 ```bash
 python scripts/run_trainer_native.py embed-pmhc \
   --targets ./data/repro_bundle/recommender_benchmark/candidate_targets.json \
   --asset-root ./data/trainer_assets \
-  --checkpoint ./data/repro_bundle/checkpoints/pan_mhc_11/all_four_domains_seed42/esm2-150M_fold0_best.pt \
+  --checkpoint ./data/repro_bundle/checkpoints/pan_mhc_11/all_four_domains_seed1559874338/esm2-150M_fold0_best.pt \
   --layer 30 \
   --output-npz ./runs/pmhc_embeddings_layer30.npz
 
@@ -167,7 +167,7 @@ python scripts/run_trainer_native.py rank-tcrs \
   --targets ./data/repro_bundle/recommender_benchmark/candidate_targets.json \
   --tcr-pool ./data/repro_bundle/tph26/release \
   --asset-root ./data/trainer_assets \
-  --checkpoint ./data/repro_bundle/checkpoints/pan_mhc_11/all_four_domains_seed42/esm2-150M_fold0_best.pt \
+  --checkpoint ./data/repro_bundle/checkpoints/pan_mhc_11/all_four_domains_seed1559874338/esm2-150M_fold0_best.pt \
   --top-k 3 \
   --output-jsonl ./runs/tcr_rankings.jsonl
 

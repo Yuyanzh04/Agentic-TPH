@@ -67,6 +67,13 @@ def handle_render_visual_figures(
 def handle_synthesize_reports(
     ws: RecommenderWorkspaceState, args: dict[str, Any]
 ) -> dict[str, Any]:
+    if not ws.embeddings or (
+        ws.embedding_source == "sequence_kmer_projection" and not ws.allow_kmer_fallback
+    ):
+        return {
+            "status": "missing_representations",
+            "reason": "Verified neural pMHC representations are required before building recommendation reports.",
+        }
     if not ws.rankings_by_researcher:
         return {
             "status": "precondition_failed",

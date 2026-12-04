@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping, Sequence
 import csv
 from pathlib import Path
 import random
+import re
 from typing import Any
 
 import numpy as np
@@ -332,9 +333,22 @@ def materialize_training_workspace(
         else None
     )
 
+    standard_aa = frozenset("ACDEFGHIKLMNPQRSTVWY")
+    vdomain_cdr3_re = re.compile(
+        r"[YF][A-Z](C[A-Z]{3,27}[FW])(?:(?:[GAW][A-Z]G[TSINQ]|G[A-Z]{2}T)[A-Z][LVIM]|GNVLHCGSGT)"
+    )
+
+    def _valid_vdomain(seq: str) -> bool:
+        return 70 <= len(seq) <= 127 and set(seq) <= standard_aa
+
+    def _infer_cdr3_from_vdomain(seq: str) -> str:
+        matches = vdomain_cdr3_re.findall(seq[:155])
+        return matches[-1] if matches else ""
+
     normalized_positives: list[dict[str, Any]] = []
-    seen_exact: set[tuple[str, str, str]] = set()
+    seen_exact: set[tuple[str, str, str, str]] = set()
     unresolved_alleles: Counter[str] = Counter()
+    skipped_missing_variable_domains = 0
 
     for rec in pair_records:
         vals = rec.get("values") if isinstance(rec.get("values"), Mapping) else rec
@@ -372,6 +386,10 @@ def materialize_training_workspace(
                 or rec.get("alpha.vseq.reconstructed")
                 or vals.get("vseq_alpha")
                 or rec.get("vseq_alpha")
+                or vals.get("alpha_variable_domain")
+                or rec.get("alpha_variable_domain")
+                or vals.get("full_alpha")
+                or rec.get("full_alpha")
                 or ""
             )
             .strip()
@@ -383,14 +401,27 @@ def materialize_training_workspace(
                 or rec.get("beta.vseq.reconstructed")
                 or vals.get("vseq_beta")
                 or rec.get("vseq_beta")
+                or vals.get("beta_variable_domain")
+                or rec.get("beta_variable_domain")
+                or vals.get("full_beta")
+                or rec.get("full_beta")
                 or ""
             )
             .strip()
             .upper()
         )
         ab_raw = str(rec.get("ab") or vals.get("ab") or "").strip().upper()
-        if ab_raw and "/" in ab_raw and not (c3a and c3b):
-            c3a, c3b = ab_raw.split("/", 1)
+        if ab_raw and "/" in ab_raw and ab_raw.count("/") == 1 and not (c3a and c3b):
+            cand_a, cand_b = ab_raw.split("/", 1)
+            if _valid_vdomain(cand_a) and _valid_vdomain(cand_b):
+                c3a = c3a or _infer_cdr3_from_vdomain(cand_a) or cand_a
+                c3b = c3b or _infer_cdr3_from_vdomain(cand_b) or cand_b
+            else:
+                c3a = c3a or cand_a
+                c3b = c3b or cand_b
+        if lvl == "4" and not (c3a and c3b) and _valid_vdomain(vseq_a) and _valid_vdomain(vseq_b):
+            c3a = c3a or _infer_cdr3_from_vdomain(vseq_a) or vseq_a
+            c3b = c3b or _infer_cdr3_from_vdomain(vseq_b) or vseq_b
         if not pep or not c3b:
             continue
         if lvl in {"3", "4"} and not c3a:
@@ -449,16 +480,25 @@ def materialize_training_workspace(
 
         cdr3_pair = f"{c3a}/{c3b}" if c3a else c3b
         if lvl == "4":
-            if ab_raw and "/" in ab_raw:
-                ab_val = ab_raw
-                beta_val = ab_raw.split("/", 1)[1]
-            elif vseq_a and vseq_b:
+            if _valid_vdomain(vseq_a) and _valid_vdomain(vseq_b):
                 ab_val = f"{vseq_a}/{vseq_b}"
                 beta_val = vseq_b
+            elif ab_raw and ab_raw.count("/") == 1:
+                raw_va, raw_vb = ab_raw.split("/", 1)
+                if _valid_vdomain(raw_va) and _valid_vdomain(raw_vb):
+                    ab_val = f"{raw_va}/{raw_vb}"
+                    beta_val = raw_vb
+                else:
+                    skipped_missing_variable_domains += 1
+                    continue
             else:
-                ab_val = cdr3_pair
-                beta_val = c3b
+                skipped_missing_variable_domains += 1
+                continue
         else:
+            if lvl == "3" and (len(c3a) > 28 or len(c3b) > 28):
+                continue
+            if lvl in {"1", "2"} and len(c3b) > 28:
+                continue
             ab_val = cdr3_pair
             beta_val = c3b
         exact_key = (pep, pseudo, ab_val, cdr3_pair)
@@ -609,4 +649,5 @@ def materialize_training_workspace(
         "val_balanced_pairing": val_balance,
         "test_balanced_pairing": test_balance,
         "unresolved_allele_counts": dict(unresolved_alleles.most_common(15)),
+        "skipped_missing_variable_domain_count": skipped_missing_variable_domains,
     }

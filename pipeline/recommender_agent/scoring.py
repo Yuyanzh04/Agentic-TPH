@@ -297,6 +297,32 @@ def build_feature_matrix(
     return rows
 
 
+def sample_query_training_candidates(
+    candidates: Sequence[str],
+    positives: set[str],
+    rng: np.random.Generator,
+    *,
+    negatives_per_positive: int = 20,
+    max_negatives: int = 100,
+) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """Sample 20 unobserved candidate pMHCs per positive (min 20, capped at 100 negatives per query)."""
+    pos_cands = [c for c in candidates if c in positives]
+    neg_cands = [c for c in candidates if c not in positives]
+    if not pos_cands or not neg_cands:
+        return [], np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.float32)
+    requested = min(
+        int(max_negatives),
+        max(int(negatives_per_positive), int(negatives_per_positive) * len(pos_cands)),
+    )
+    take = min(requested, len(neg_cands))
+    chosen_idx = np.sort(rng.choice(len(neg_cands), size=take, replace=False))
+    chosen_negs = [neg_cands[int(i)] for i in chosen_idx]
+    sampled = [*pos_cands, *chosen_negs]
+    labels = np.array([1] * len(pos_cands) + [0] * len(chosen_negs), dtype=np.int32)
+    weights = np.full(len(sampled), 1.0 / float(len(sampled)), dtype=np.float32)
+    return sampled, labels, weights
+
+
 def fit_three_seed_hgb(
     X_train: np.ndarray,
     y_train: np.ndarray,
@@ -386,6 +412,8 @@ def run_temporal_holdout_validation(
 
     X_blocks: list[np.ndarray] = []
     y_blocks: list[np.ndarray] = []
+    w_blocks: list[np.ndarray] = []
+    neg_rng = np.random.default_rng(HGB_SEEDS[0])
     for r in train_authors:
         uniq = list(dict.fromkeys(t for t in r.history_target_ids if t in embeddings))
         if len(uniq) < 2:
@@ -393,27 +421,29 @@ def run_temporal_holdout_validation(
         vis = uniq[:-1]
         pos = {uniq[-1]}
         cands = [t for t in universe if t not in set(vis)]
-        if not cands:
+        sampled_cands, y_q, w_q = sample_query_training_candidates(
+            cands, pos, neg_rng, negatives_per_positive=20, max_negatives=100
+        )
+        if len(sampled_cands) == 0 or y_q.sum() == 0 or y_q.sum() == len(y_q):
             continue
         X_q = build_feature_matrix(
             visible_history=vis,
-            candidate_ids=cands,
+            candidate_ids=sampled_cands,
             targets=targets,
             embeddings=embeddings,
             stats=stats,
         )
-        y_q = np.array([1 if c in pos else 0 for c in cands], dtype=np.int32)
-        if y_q.sum() == 0 or y_q.sum() == len(y_q):
-            continue
         X_blocks.append(X_q)
         y_blocks.append(y_q)
+        w_blocks.append(w_q)
 
     if not X_blocks:
         raise ValueError("insufficient positive/negative training examples for HGB fitting")
 
     X_train = np.concatenate(X_blocks, axis=0)
     y_train = np.concatenate(y_blocks, axis=0)
-    models = fit_three_seed_hgb(X_train, y_train)
+    w_train = np.concatenate(w_blocks, axis=0)
+    models = fit_three_seed_hgb(X_train, y_train, sample_weight=w_train)
 
     methods_scores: dict[str, dict[str, list[dict[str, float]]]] = {
         m: defaultdict(list) for m in ("popularity", "item_cf", "max_knn", "hgb")

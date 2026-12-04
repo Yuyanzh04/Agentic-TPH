@@ -76,6 +76,10 @@ class RecommenderWorkspaceState:
     asset_root: Path | None = None
     checkpoint_path: Path | None = None
     allow_email_send: bool = False
+    allow_kmer_fallback: bool = False
+    expected_encoder_source: str = "finetuned"
+    expected_layer: int = 30
+    expected_embedding_dim: int = 640
 
     targets: dict[str, dict[str, Any]] = field(default_factory=dict)
     researchers: dict[str, ResearcherRecord] = field(default_factory=dict)
@@ -84,6 +88,7 @@ class RecommenderWorkspaceState:
     de_novo_target_ids: set[str] = field(default_factory=set)
     embeddings: dict[str, np.ndarray] = field(default_factory=dict)
     embedding_source: str = "unloaded"
+    embedding_metadata: dict[str, Any] = field(default_factory=dict)
     tcr_partners_by_target: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     prior_profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -123,6 +128,175 @@ class RecommenderWorkspaceState:
                 self.verification_report.get("status") if self.verification_report else None
             ),
         }
+
+
+def _load_and_verify_embeddings(
+    path: Path,
+    *,
+    expected_encoder_source: str = "finetuned",
+    expected_layer: int = 30,
+    expected_dim: int = 640,
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    meta_reserved = {
+        "target_id",
+        "target_ids",
+        "ids",
+        "encoder_source",
+        "model_id",
+        "requested_layer",
+        "effective_layer",
+        "embedding_dim",
+    }
+    if path.suffix.lower() == ".npz":
+        npz = np.load(path, allow_pickle=False)
+        files = set(npz.files)
+        detected_source = (
+            str(npz["encoder_source"].item()).strip().lower() if "encoder_source" in files else ""
+        )
+        if not detected_source:
+            if any(k.startswith("finetuned_layer_") for k in files):
+                detected_source = "finetuned"
+            elif any(k.startswith("pretrained_layer_") for k in files):
+                detected_source = "pretrained"
+            else:
+                detected_source = "unknown"
+
+        detected_layer: int | None = None
+        if "effective_layer" in files:
+            detected_layer = int(npz["effective_layer"].item())
+        elif "requested_layer" in files:
+            detected_layer = int(npz["requested_layer"].item())
+        else:
+            layer_matches = [
+                int(m.group(1))
+                for k in files
+                if (m := re.fullmatch(r"(?:finetuned_|pretrained_)?layer_(\d+)", k))
+            ]
+            if len(set(layer_matches)) == 1:
+                detected_layer = layer_matches[0]
+
+        detected_model = str(npz["model_id"].item()) if "model_id" in files else "unknown"
+
+        exp_src = str(expected_encoder_source or "").strip().lower()
+        if exp_src and exp_src != "any":
+            if detected_source != "unknown" and detected_source != exp_src:
+                raise ValueError(
+                    f"embedding encoder_source mismatch in {path.name}: "
+                    f"got {detected_source!r}, expected {exp_src!r}"
+                )
+            if (
+                exp_src == "finetuned"
+                and detected_source == "unknown"
+                and any(k.startswith("pretrained_") for k in files)
+            ):
+                raise ValueError(
+                    f"pretrained embedding archive {path.name} rejected when finetuned representations are required"
+                )
+
+        if (
+            expected_layer > 0
+            and detected_layer is not None
+            and detected_layer != int(expected_layer)
+        ):
+            raise ValueError(
+                f"embedding layer mismatch in {path.name}: "
+                f"got layer {detected_layer}, expected layer {expected_layer}"
+            )
+
+        id_key = next((k for k in ("target_id", "target_ids", "ids") if k in files), None)
+        preferred_keys: list[str] = []
+        if exp_src and exp_src != "any" and expected_layer > 0:
+            preferred_keys.append(f"{exp_src}_layer_{expected_layer}")
+        if (
+            expected_layer > 0
+            and detected_source in {exp_src, "unknown", ""}
+            and (
+                not exp_src
+                or exp_src == "any"
+                or not any(k.startswith("pretrained_") for k in files)
+                or exp_src == "pretrained"
+            )
+        ):
+            preferred_keys.append(f"layer_{expected_layer}")
+        if detected_source in {exp_src, "unknown", ""} and detected_layer in {expected_layer, None}:
+            preferred_keys.extend(["vectors", "embeddings"])
+        if exp_src == "any":
+            preferred_keys.extend(
+                sorted(
+                    k
+                    for k in files
+                    if k.startswith(("finetuned_layer_", "pretrained_layer_", "layer_"))
+                )
+            )
+
+        vec_key = next((k for k in preferred_keys if k in files), None)
+        if id_key is not None:
+            if vec_key is None:
+                raise ValueError(
+                    f"no matching {exp_src or 'any'} layer-{expected_layer} representation array found in {path.name} (keys={sorted(files)})"
+                )
+            vecs = npz[vec_key]
+            raw_map = {str(k): vecs[i] for i, k in enumerate(npz[id_key].tolist())}
+        else:
+            raw_map = {
+                str(k): npz[k]
+                for k in npz.files
+                if k not in meta_reserved
+                and npz[k].ndim == 1
+                and npz[k].dtype.kind in {"f", "i", "u"}
+                and npz[k].size > 1
+            }
+        normalized = normalize_embedding_map(raw_map)
+        if not normalized:
+            raise ValueError(f"embedding archive {path.name} contains zero valid target vectors")
+        actual_dim = int(next(iter(normalized.values())).size)
+        if expected_dim > 0 and actual_dim != int(expected_dim):
+            raise ValueError(
+                f"embedding dimension mismatch in {path.name}: got {actual_dim}, expected {expected_dim}"
+            )
+        return normalized, {
+            "encoder_source": detected_source,
+            "layer": detected_layer if detected_layer is not None else expected_layer,
+            "model_id": detected_model,
+            "embedding_dim": actual_dim,
+            "array_key": vec_key or "per_target_arrays",
+        }
+
+    raw_json = json.loads(path.read_text(encoding="utf-8"))
+    meta_block: dict[str, Any] = {}
+    if isinstance(raw_json, dict) and isinstance(raw_json.get("vectors"), dict):
+        meta_block = dict(raw_json.get("metadata") or {})
+        vec_map = raw_json["vectors"]
+    elif isinstance(raw_json, dict):
+        vec_map = raw_json
+    else:
+        raise ValueError(f"unsupported JSON embedding structure in {path.name}")
+
+    exp_src = str(expected_encoder_source or "").strip().lower()
+    json_src = str(meta_block.get("encoder_source") or "unknown").strip().lower()
+    if exp_src and exp_src != "any" and json_src != "unknown" and json_src != exp_src:
+        raise ValueError(
+            f"embedding encoder_source mismatch in {path.name}: got {json_src!r}, expected {exp_src!r}"
+        )
+    json_layer = meta_block.get("effective_layer", meta_block.get("layer"))
+    if expected_layer > 0 and json_layer is not None and int(json_layer) != int(expected_layer):
+        raise ValueError(
+            f"embedding layer mismatch in {path.name}: got layer {json_layer}, expected layer {expected_layer}"
+        )
+    normalized = normalize_embedding_map(vec_map)
+    if not normalized:
+        raise ValueError(f"embedding file {path.name} contains zero valid target vectors")
+    actual_dim = int(next(iter(normalized.values())).size)
+    if expected_dim > 0 and actual_dim != int(expected_dim):
+        raise ValueError(
+            f"embedding dimension mismatch in {path.name}: got {actual_dim}, expected {expected_dim}"
+        )
+    return normalized, {
+        "encoder_source": json_src,
+        "layer": int(json_layer) if json_layer is not None else expected_layer,
+        "model_id": str(meta_block.get("model_id") or "unknown"),
+        "embedding_dim": actual_dim,
+    }
 
 
 def _load_prior_continual_state(ws: RecommenderWorkspaceState) -> None:
@@ -313,6 +487,7 @@ def handle_inspect(ws: RecommenderWorkspaceState, args: dict[str, Any]) -> dict[
     ws.stale_researcher_ids = stale
 
     ws.embeddings.clear()
+    ws.embedding_metadata.clear()
     if ws.embeddings_path is not None and not ws.embeddings_path.is_file():
         return {
             "status": "missing_inputs",
@@ -320,38 +495,24 @@ def handle_inspect(ws: RecommenderWorkspaceState, args: dict[str, Any]) -> dict[
             "path": str(ws.embeddings_path),
         }
     if ws.embeddings_path is not None:
-        if ws.embeddings_path.suffix.lower() == ".npz":
-            npz = np.load(ws.embeddings_path, allow_pickle=False)
-            id_key = next((k for k in ("target_id", "target_ids", "ids") if k in npz), None)
-            vec_key = next(
-                (
-                    k
-                    for k in (
-                        "finetuned_layer_30",
-                        "layer_30",
-                        "pretrained_layer_30",
-                        "vectors",
-                        "embeddings",
-                    )
-                    if k in npz
-                ),
-                None,
+        try:
+            ws.embeddings, ws.embedding_metadata = _load_and_verify_embeddings(
+                ws.embeddings_path,
+                expected_encoder_source=ws.expected_encoder_source,
+                expected_layer=ws.expected_layer,
+                expected_dim=0 if ws.allow_kmer_fallback else ws.expected_embedding_dim,
             )
-            if id_key is not None and vec_key is not None:
-                vecs = npz[vec_key]
-                raw_map = {str(k): vecs[i] for i, k in enumerate(npz[id_key].tolist())}
-            else:
-                raw_map = {
-                    str(k): npz[k]
-                    for k in npz.files
-                    if npz[k].ndim == 1 and npz[k].dtype.kind in {"f", "i", "u"} and npz[k].size > 1
-                }
-            ws.embeddings = normalize_embedding_map(raw_map)
-        else:
-            raw_json = json.loads(ws.embeddings_path.read_text(encoding="utf-8"))
-            ws.embeddings = normalize_embedding_map(raw_json)
+        except ValueError as exc:
+            ws.embeddings.clear()
+            ws.embedding_source = "invalid_representations"
+            ws.inspected = False
+            return {
+                "status": "invalid_representations",
+                "reason": str(exc),
+                "path": str(ws.embeddings_path),
+            }
         ws.embedding_source = f"explicit_vectors:{ws.embeddings_path.name}"
-    else:
+    elif ws.allow_kmer_fallback:
         raw_proj = {
             tid: deterministic_sequence_embedding(
                 f"{meta.get('peptide_sequence', '')}|{meta.get('pseudo_sequence', '')}"
@@ -360,6 +521,13 @@ def handle_inspect(ws: RecommenderWorkspaceState, args: dict[str, Any]) -> dict[
         }
         ws.embeddings = normalize_embedding_map(raw_proj)
         ws.embedding_source = "sequence_kmer_projection"
+        ws.embedding_metadata = {
+            "encoder_source": "demo_kmer_fallback",
+            "layer": None,
+            "embedding_dim": 64,
+        }
+    else:
+        ws.embedding_source = "missing_neural_representations"
 
     ws.tcr_partners_by_target.clear()
     if ws.tcr_rankings_path is not None and ws.tcr_rankings_path.exists():

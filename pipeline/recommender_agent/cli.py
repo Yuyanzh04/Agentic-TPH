@@ -92,6 +92,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Authorize live email sending via RECOMMENDER_MAIL_* transport settings.",
     )
+    parser.add_argument(
+        "--allow-kmer-fallback",
+        action="store_true",
+        help="Explicitly allow 64-d sequence k-mer fallback representations for synthetic/offline testing only.",
+    )
     parser.add_argument("--max-turns", type=int, default=16, help="Maximum tool-calling turns.")
     parser.add_argument("--resume", action="store_true", help="Resume an interrupted run-root.")
     return parser
@@ -115,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
             asset_root=args.asset_root,
             checkpoint_path=args.checkpoint,
             allow_email_send=True if args.allow_send_email else None,
+            allow_kmer_fallback=bool(args.allow_kmer_fallback),
             max_turns=args.max_turns,
             tool_plugins=tuple(args.tool_plugin or ()),
         )

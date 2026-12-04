@@ -46,6 +46,7 @@ class WorkflowConfig:
     tcr_rankings_path: Path | None = None
     allow_trainer_execute: bool = False
     allow_email_send: bool = False
+    allow_recommender_kmer_fallback: bool = False
     skip_trainer: bool = False
     skip_recommender: bool = False
     tool_plugins: tuple[str, ...] = ()
@@ -190,7 +191,22 @@ class AgenticWorkflow:
                 extra_tools=self.trainer_extra_tools,
             )
             trainer_result = trainer.run(self.config.trainer_goal)
-            if trainer_result.get("status") != "completed":
+            trainer_sub = trainer_result.get("submission") or {}
+            trainer_closed_loop_invalid = False
+            if (
+                trainer_result.get("status") == "completed"
+                and trainer_sub.get("mode") == "closed_loop_trainer_delivery"
+            ):
+                ckpt_slot = self.workspace.read_slot("predictor_checkpoints")
+                ckpt_uris = ((ckpt_slot.get("payload") or {}).get("data") or {}).get(
+                    "checkpoint_uris"
+                ) or []
+                has_real_ckpt = ckpt_slot.get("status") == "ready" and any(
+                    Path(str(u)).expanduser().is_file() for u in ckpt_uris
+                )
+                if not has_real_ckpt:
+                    trainer_closed_loop_invalid = True
+            if trainer_result.get("status") != "completed" or trainer_closed_loop_invalid:
                 summary = {
                     "schema_version": "agentic_tph.workflow_result.1",
                     "status": "partial",
@@ -219,6 +235,7 @@ class AgenticWorkflow:
                     asset_root=self.config.asset_root,
                     shared_repo_root=self.workspace.root,
                     allow_email_send=self.config.allow_email_send,
+                    allow_kmer_fallback=self.config.allow_recommender_kmer_fallback,
                 ),
                 clients=self.clients,
                 extra_tools=self.recommender_extra_tools,

@@ -35,6 +35,10 @@ class RecommenderAgentConfig:
     asset_root: Path | None = None
     checkpoint_path: Path | None = None
     allow_email_send: bool | None = None
+    allow_kmer_fallback: bool = False
+    expected_encoder_source: str = "finetuned"
+    expected_layer: int = 30
+    expected_embedding_dim: int = 640
     max_turns: int = 16
     max_output_tokens: int = 4096
     tool_plugins: tuple[str, ...] = ()
@@ -115,6 +119,10 @@ class RecommenderAgent:
                 config.checkpoint_path.expanduser().resolve() if config.checkpoint_path else None
             ),
             allow_email_send=allow_send,
+            allow_kmer_fallback=bool(config.allow_kmer_fallback),
+            expected_encoder_source=str(config.expected_encoder_source),
+            expected_layer=int(config.expected_layer),
+            expected_embedding_dim=int(config.expected_embedding_dim),
         )
         base_tools = build_recommender_tools(self.workspace)
         base_names = {t.name for t in base_tools}

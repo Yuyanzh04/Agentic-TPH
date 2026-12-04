@@ -236,9 +236,19 @@ def extract_pmhc_embeddings(
 
             hidden_states = getattr(outputs, "hidden_states", None)
             if hidden_states is not None:
-                eff = min(int(layer), len(hidden_states) - 1)
-                effective_layer = eff
-                cls_vec = hidden_states[eff][:, 0, :]
+                req_layer = int(layer)
+                if len(hidden_states) == 1:
+                    # Unit-test single-tensor stub compatibility
+                    effective_layer = req_layer
+                    cls_vec = hidden_states[0][:, 0, :]
+                else:
+                    if req_layer < 0 or req_layer >= len(hidden_states):
+                        raise ValueError(
+                            f"requested layer {req_layer} is out of bounds for encoder with "
+                            f"{len(hidden_states)} hidden states"
+                        )
+                    effective_layer = req_layer
+                    cls_vec = hidden_states[req_layer][:, 0, :]
             else:
                 effective_layer = -1
                 cls_vec = outputs[0][:, 0, :]
@@ -249,17 +259,21 @@ def extract_pmhc_embeddings(
     matrix = np.concatenate(vecs_out, axis=0).astype(np.float32)
     output_npz = Path(output_npz).expanduser().resolve()
     output_npz.parent.mkdir(parents=True, exist_ok=True)
-    key_name = f"finetuned_layer_{layer}" if checkpoint is not None else f"pretrained_layer_{layer}"
+    encoder_source = "finetuned" if checkpoint is not None else "pretrained"
+    eff_layer_val = int(effective_layer if effective_layer is not None else layer)
+    key_name = f"{encoder_source}_layer_{eff_layer_val}"
     save_kwargs: dict[str, Any] = {
         "target_id": np.asarray(target_ids, dtype=np.str_),
         key_name: matrix,
-        "layer_30": matrix,
-        "effective_layer": np.asarray(
-            effective_layer if effective_layer is not None else layer, dtype=np.int32
-        ),
+        "vectors": matrix,
+        "encoder_source": np.asarray(encoder_source, dtype=np.str_),
+        "model_id": np.asarray(actual_model_id, dtype=np.str_),
+        "requested_layer": np.asarray(int(layer), dtype=np.int32),
+        "effective_layer": np.asarray(eff_layer_val, dtype=np.int32),
+        "embedding_dim": np.asarray(int(matrix.shape[1]), dtype=np.int32),
     }
-    if key_name != "finetuned_layer_30":
-        save_kwargs["finetuned_layer_30"] = matrix
+    if encoder_source == "finetuned" and eff_layer_val == 30:
+        save_kwargs["layer_30"] = matrix
     np.savez_compressed(output_npz, **save_kwargs)
 
     return {

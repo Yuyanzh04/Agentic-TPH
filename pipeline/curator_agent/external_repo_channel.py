@@ -424,7 +424,7 @@ def _load_tabular_file(path: Path) -> list[tuple[str, list[str], list[dict[str, 
     return tables
 
 
-def _coerce_label(raw_val: Any, default_label: int | None = 1) -> int | None:
+def _coerce_label(raw_val: Any, default_label: int | None = None) -> int | None:
     text = _clean_text(raw_val).lower()
     if not text:
         return default_label
@@ -1002,6 +1002,13 @@ class ExternalRepositoryChannel:
             raise ValueError(
                 "fixed_fields (such as study-wide peptide or MHC) requires parent_doi or parent_pmid provenance"
             )
+        explicit_fixed_label: int | None = None
+        if "label" in fixed_fields and fixed_fields.get("label") is not None:
+            explicit_fixed_label = _coerce_label(fixed_fields.get("label"), default_label=None)
+            if explicit_fixed_label == 1 and not _clean_text(fixed_fields.get("assay_type")):
+                raise ValueError(
+                    "setting fixed_fields.label=1 requires an explicit experimental assay_type in fixed_fields"
+                )
 
         extracted: list[dict[str, Any]] = []
         for (f_entry, sheet_label, headers, rows), prof in zip(downloaded_tables, profiles):
@@ -1055,7 +1062,7 @@ class ExternalRepositoryChannel:
                             or "External repository repertoire/assay",
                             "label": _coerce_label(
                                 row.get(col_map.get("label", "")),
-                                default_label=int(fixed_fields.get("label", 1)),
+                                default_label=explicit_fixed_label,
                             ),
                             "physical_rows": [r_idx],
                             "raw_literals": {},
@@ -1172,7 +1179,7 @@ class ExternalRepositoryChannel:
                             or "External repository table",
                             "label": _coerce_label(
                                 row.get(col_map.get("label", "")),
-                                default_label=int(fixed_fields.get("label", 1)),
+                                default_label=explicit_fixed_label,
                             ),
                         },
                         "source_locator": {

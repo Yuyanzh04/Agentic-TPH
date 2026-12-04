@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 import ast
 import json
 from pathlib import Path
@@ -204,6 +206,7 @@ def test_end_to_end_three_agent_workflow_and_gate_checks(tmp_path: Path) -> None
 
     exp_dir = tmp_path / "exp_runs" / "cell_1"
     exp_dir.mkdir(parents=True)
+    (exp_dir / "ckpt.pt").write_bytes(b"PT_CHECKPOINT_STUB")
     (exp_dir / "evaluation.json").write_text(
         json.dumps(
             {
@@ -251,6 +254,21 @@ def test_end_to_end_three_agent_workflow_and_gate_checks(tmp_path: Path) -> None
         )
     targets_path = tmp_path / "targets.jsonl"
     targets_path.write_text("\n".join(json.dumps(t) for t in targets) + "\n", encoding="utf-8")
+
+    rng_emb = np.random.default_rng(7)
+    emb_mat = rng_emb.normal(size=(len(targets), 640)).astype(np.float32)
+    embeddings_path = tmp_path / "pmhc_layer30.npz"
+    np.savez_compressed(
+        embeddings_path,
+        target_id=np.asarray([t["canonical_target_id"] for t in targets], dtype=np.str_),
+        finetuned_layer_30=emb_mat,
+        vectors=emb_mat,
+        encoder_source=np.asarray("finetuned", dtype=np.str_),
+        model_id=np.asarray("esm2-150M", dtype=np.str_),
+        requested_layer=np.asarray(30, dtype=np.int32),
+        effective_layer=np.asarray(30, dtype=np.int32),
+        embedding_dim=np.asarray(640, dtype=np.int32),
+    )
 
     authors = [
         {
@@ -360,6 +378,7 @@ def test_end_to_end_three_agent_workflow_and_gate_checks(tmp_path: Path) -> None
             experiment_root=exp_dir.parent,
             author_histories_path=authors_path,
             candidate_targets_path=targets_path,
+            embeddings_path=embeddings_path,
             tcr_rankings_path=tcr_rankings_path,
             allow_trainer_execute=True,
         ),

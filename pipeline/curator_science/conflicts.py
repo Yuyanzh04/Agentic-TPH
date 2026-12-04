@@ -15,7 +15,7 @@ def create_index(path: Path) -> sqlite3.Connection:
     connection.executescript(
         """
         CREATE TABLE observations(record_id TEXT PRIMARY KEY, tcr_key TEXT, target_key TEXT,
-          source_key TEXT, scope_key TEXT, mhc TEXT, peptide TEXT, payload TEXT);
+          source_key TEXT, scope_key TEXT, mhc TEXT, peptide TEXT, outcome TEXT, payload TEXT);
         CREATE INDEX observations_tcr ON observations(tcr_key);
         CREATE INDEX observations_source ON observations(source_key);
         CREATE INDEX observations_scope ON observations(scope_key);
@@ -33,8 +33,22 @@ def add_observation(connection: sqlite3.Connection, record: Mapping[str, Any]) -
     beta = str(record.get("beta.cdr3") or "")
     tcr_key = f"{alpha}|{beta}" if alpha or beta else ""
     target = f"{record.get('antigen.epitope') or ''}|{record.get('mhc.allele') or ''}"
+    assoc_val = str(record.get("association_status") or "").strip().lower()
+    lbl_val = record.get("label")
+    outcome_bucket = (
+        "positive"
+        if (assoc_val == "positive" or lbl_val in {1, "1"})
+        else (
+            "negative"
+            if (
+                assoc_val in {"negative", "strict_negative", "experimental_negative"}
+                or lbl_val in {0, "0"}
+            )
+            else (assoc_val if assoc_val in {"inconclusive", "association_inconclusive"} else "")
+        )
+    )
     connection.execute(
-        "INSERT INTO observations VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?)",
         (
             record["observation_id"],
             tcr_key,
@@ -43,6 +57,7 @@ def add_observation(connection: sqlite3.Connection, record: Mapping[str, Any]) -
             str(record.get("scope_claim_id") or ""),
             str(record.get("mhc.allele") or ""),
             str(record.get("antigen.epitope") or ""),
+            outcome_bucket,
             json.dumps(record, ensure_ascii=False, separators=(",", ":")),
         ),
     )
@@ -123,6 +138,20 @@ def detect(connection: sqlite3.Connection) -> list[dict[str, Any]]:
                 "kind": "same_tcr_different_pmhc",
                 "records": ids.split(","),
                 "values": targets.split(","),
+                "external_ref": None,
+            }
+        )
+    for tcr_key, target_key, ids, outcomes in connection.execute(
+        "SELECT tcr_key,target_key,group_concat(record_id),group_concat(DISTINCT outcome) FROM observations "
+        "WHERE tcr_key<>'' AND peptide<>'' AND mhc<>'' AND outcome<>'' "
+        "GROUP BY tcr_key,target_key HAVING count(DISTINCT outcome)>1 ORDER BY tcr_key,target_key"
+    ):
+        conflicts.append(
+            {
+                "kind": "outcome_disagreement",
+                "field": "association_status",
+                "records": ids.split(","),
+                "values": outcomes.split(","),
                 "external_ref": None,
             }
         )

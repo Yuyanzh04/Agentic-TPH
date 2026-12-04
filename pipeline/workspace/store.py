@@ -89,12 +89,19 @@ def _read_json_or_jsonl(path: Path) -> list[dict[str, Any]]:
     return []
 
 
-def _slug_researcher_id(name: str, orcid: str = "") -> str:
-    clean_orcid = re.sub(r"[^0-9X-]", "", orcid.upper().strip())
-    if len(clean_orcid) >= 16:
+def _clean_orcid(raw: Any) -> str:
+    cleaned = re.sub(r"[^0-9X-]", "", str(raw or "").upper().strip())
+    return cleaned if len(cleaned) >= 16 else ""
+
+
+def _slug_researcher_id(name: str, orcid: str = "", *, source_scope: str = "") -> str:
+    clean_orcid = _clean_orcid(orcid)
+    if clean_orcid:
         return f"orcid:{clean_orcid}"
     norm = re.sub(r"\s+", " ", name.strip()).lower()
-    digest = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:10]
+    scope = str(source_scope or "").strip()
+    seed_str = f"{scope}|{norm}" if scope else norm
+    digest = hashlib.sha1(seed_str.encode("utf-8")).hexdigest()[:10]
     slug = re.sub(r"[^a-z0-9]+", "_", norm).strip("_")[:32] or "author"
     return f"author:{slug}:{digest}"
 
@@ -173,6 +180,15 @@ def _disambiguate_author_records(
     """
     keys = list(authors_by_id.keys())
     parent = {k: k for k in keys}
+    root_orcids: dict[str, set[str]] = {}
+    root_explicit_ids: dict[str, set[str]] = {}
+    for k in keys:
+        rec_k = authors_by_id[k]
+        orc_k = _clean_orcid(rec_k.get("orcid")) or (
+            _clean_orcid(k.split(":", 1)[1]) if k.startswith("orcid:") else ""
+        )
+        root_orcids[k] = {orc_k} if orc_k else set()
+        root_explicit_ids[k] = {k} if not k.startswith(("author:", "orcid:")) else set()
 
     def find(x: str) -> str:
         while parent[x] != x:
@@ -180,16 +196,30 @@ def _disambiguate_author_records(
             x = parent[x]
         return x
 
-    def union(a: str, b: str) -> None:
+    def can_union(ra: str, rb: str) -> bool:
+        o_a, o_b = root_orcids[ra], root_orcids[rb]
+        if o_a and o_b and o_a != o_b:
+            return False
+        e_a, e_b = root_explicit_ids[ra], root_explicit_ids[rb]
+        if e_a and e_b and e_a != e_b and not (o_a and o_a == o_b):
+            return False
+        return True
+
+    def union(a: str, b: str) -> bool:
         ra, rb = find(a), find(b)
         if ra == rb:
-            return
+            return True
+        if not can_union(ra, rb):
+            return False
         # Prefer explicit IDs or `orcid:` IDs over generic `author:` slugs
         if rb.startswith("orcid:") and not ra.startswith("orcid:"):
             ra, rb = rb, ra
         elif not rb.startswith("author:") and ra.startswith("author:"):
             ra, rb = rb, ra
         parent[rb] = ra
+        root_orcids[ra] |= root_orcids[rb]
+        root_explicit_ids[ra] |= root_explicit_ids[rb]
+        return True
 
     by_orcid: dict[str, str] = {}
     by_email: dict[str, str] = {}
@@ -200,8 +230,10 @@ def _disambiguate_author_records(
             paper_to_rids.setdefault(str(pid), set()).add(rid)
 
     for rid, rec in authors_by_id.items():
-        orc = re.sub(r"[^0-9X-]", "", str(rec.get("orcid") or "").upper())
-        if len(orc) >= 16:
+        orc = _clean_orcid(rec.get("orcid")) or (
+            _clean_orcid(rid.split(":", 1)[1]) if rid.startswith("orcid:") else ""
+        )
+        if orc:
             if orc in by_orcid:
                 union(by_orcid[orc], rid)
             else:
@@ -216,26 +248,46 @@ def _disambiguate_author_records(
         if nname:
             by_norm_name.setdefault(nname, []).append(rid)
 
-    # Merge same normalized name when sharing >=1 coauthor or identical non-empty affiliation
+    # Merge same normalized name only when conflict-free AND sharing either a resolved
+    # coauthor identity (after ORCID/email resolution) or identical non-empty affiliation.
     for _nname, group in by_norm_name.items():
         if len(group) < 2:
             continue
         for i in range(len(group)):
             for j in range(i + 1, len(group)):
                 r1, r2 = group[i], group[j]
+                if not can_union(find(r1), find(r2)):
+                    continue
                 af1 = str(authors_by_id[r1].get("affiliation") or "").strip().lower()
                 af2 = str(authors_by_id[r2].get("affiliation") or "").strip().lower()
+                if af1 and af2 and af1 != af2:
+                    # Distinct explicit affiliations without shared ORCID/email stay separate
+                    resolved_co1 = {
+                        find(other)
+                        for p in (authors_by_id[r1].get("paper_ids") or [])
+                        for other in paper_to_rids.get(str(p), set())
+                        if find(other) != find(r1)
+                    }
+                    resolved_co2 = {
+                        find(other)
+                        for p in (authors_by_id[r2].get("paper_ids") or [])
+                        for other in paper_to_rids.get(str(p), set())
+                        if find(other) != find(r2)
+                    }
+                    if resolved_co1 & resolved_co2:
+                        union(r1, r2)
+                    continue
                 co1 = {
-                    other
+                    find(other)
                     for p in (authors_by_id[r1].get("paper_ids") or [])
                     for other in paper_to_rids.get(str(p), set())
-                    if other != r1
+                    if find(other) != find(r1)
                 }
                 co2 = {
-                    other
+                    find(other)
                     for p in (authors_by_id[r2].get("paper_ids") or [])
                     for other in paper_to_rids.get(str(p), set())
-                    if other != r2
+                    if find(other) != find(r2)
                 }
                 if (af1 and af1 == af2) or bool(co1 & co2):
                     union(r1, r2)
@@ -545,22 +597,25 @@ class SharedWorkspace:
                     p_entry["published_at"] = pub_date
 
             raw_authors = src.get("authors") if isinstance(src.get("authors"), list) else []
-            for author in raw_authors:
+            paper_scope = paper_id or f"obs:{_pair_record_key(row)}"
+            for author_idx, author in enumerate(raw_authors):
                 a_orcid = ""
                 a_affil = ""
+                author_scope = f"{paper_scope}#{author_idx}"
                 if isinstance(author, str) and author.strip():
                     a_name = author.strip()
-                    rid = _slug_researcher_id(a_name)
+                    rid = _slug_researcher_id(a_name, source_scope=author_scope)
                     a_email = ""
                 elif isinstance(author, Mapping):
                     a_name = str(author.get("name") or author.get("display_name") or "").strip()
                     if not a_name:
                         continue
-                    a_orcid = re.sub(
-                        r"[^0-9X-]", "", str(author.get("orcid") or "").upper().strip()
-                    )
+                    a_orcid = _clean_orcid(author.get("orcid"))
                     a_affil = str(author.get("affiliation") or "").strip()
-                    rid = str(author.get("researcher_id") or _slug_researcher_id(a_name, a_orcid))
+                    rid = str(
+                        author.get("researcher_id")
+                        or _slug_researcher_id(a_name, a_orcid, source_scope=author_scope)
+                    )
                     a_email = str(author.get("email") or "").strip().lower()
                 else:
                     continue

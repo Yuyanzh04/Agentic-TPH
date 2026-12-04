@@ -207,32 +207,87 @@ def handle_extract_and_rank(ws: TrainerWorkspaceState, args: dict[str, Any]) -> 
     }
 
 
+def _collect_verified_checkpoints(
+    ws: TrainerWorkspaceState, explicit_uris: list[str] | None = None
+) -> tuple[list[str], list[str]]:
+    if explicit_uris:
+        valid = [
+            str(Path(u).expanduser().resolve())
+            for u in explicit_uris
+            if str(u).strip() and Path(str(u)).expanduser().is_file()
+        ]
+        missing = [
+            str(u)
+            for u in explicit_uris
+            if str(u).strip() and not Path(str(u)).expanduser().is_file()
+        ]
+        return list(dict.fromkeys(valid)), missing
+
+    found: list[str] = []
+    if ws.latest_checkpoint_path is not None and ws.latest_checkpoint_path.is_file():
+        found.append(str(ws.latest_checkpoint_path.resolve()))
+    for audit in ws.benchmark_audits:
+        for cand in audit.get("sample_checkpoints") or []:
+            if cand and Path(str(cand)).expanduser().is_file():
+                found.append(str(Path(str(cand)).expanduser().resolve()))
+    if not found and ws.shared_repo is not None:
+        chose_reuse = any(
+            (r.get("retrain_policy_decision") or {}).get("mode") in {"REUSE", "reuse"}
+            for r in ws.inspected_releases
+        )
+        if chose_reuse:
+            prior_slot = ws.shared_repo.read_slot("predictor_checkpoints")
+            prior_uris = ((prior_slot.get("payload") or {}).get("data") or {}).get(
+                "checkpoint_uris"
+            ) or []
+            for cand in prior_uris:
+                if cand and Path(str(cand)).expanduser().is_file():
+                    found.append(str(Path(str(cand)).expanduser().resolve()))
+    return list(dict.fromkeys(found)), []
+
+
 def handle_publish_repository(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict[str, Any]:
     if ws.shared_repo is None:
         return {
             "status": "skipped",
             "message": "No SharedRepository attached to this TrainerAgent run.",
         }
-    checkpoint_uris = list(args.get("checkpoint_uris") or args.get("checkpoint_paths") or [])
-    if not checkpoint_uris and ws.latest_checkpoint_path is not None:
-        checkpoint_uris = [str(ws.latest_checkpoint_path)]
-    if not checkpoint_uris and ws.benchmark_audits:
-        for audit in ws.benchmark_audits:
-            checkpoint_uris.extend(audit.get("sample_checkpoints") or [])
+    explicit_ckpts = list(args.get("checkpoint_uris") or args.get("checkpoint_paths") or [])
+    checkpoint_uris, missing_ckpts = _collect_verified_checkpoints(ws, explicit_ckpts or None)
+    if missing_ckpts:
+        return {
+            "status": "missing_checkpoints",
+            "reason": f"Supplied checkpoint URI(s) do not exist on disk: {missing_ckpts}",
+        }
+    if not checkpoint_uris:
+        return {
+            "status": "missing_checkpoints",
+            "reason": (
+                "Cannot publish predictor_checkpoints without at least one verified checkpoint "
+                "file on disk. Execute training first, or conclude inspection/planning tasks via "
+                "answer_trainer_query."
+            ),
+        }
 
-    emb_path = str(
-        args.get("embeddings_or_scores_path")
-        or args.get("embeddings_path")
-        or ws.generated_embeddings_path
-        or ws.default_embeddings_root
-        or ""
-    )
+    explicit_emb = str(args.get("embeddings_or_scores_path") or args.get("embeddings_path") or "")
+    if explicit_emb and not Path(explicit_emb).expanduser().is_file():
+        return {
+            "status": "missing_artifacts",
+            "reason": f"Supplied embeddings_path does not exist on disk: {explicit_emb}",
+        }
+    explicit_tcr = str(args.get("tcr_rankings_path") or "")
+    if explicit_tcr and not Path(explicit_tcr).expanduser().is_file():
+        return {
+            "status": "missing_artifacts",
+            "reason": f"Supplied tcr_rankings_path does not exist on disk: {explicit_tcr}",
+        }
+
+    emb_path = str(explicit_emb or ws.generated_embeddings_path or ws.default_embeddings_root or "")
     tcr_path = str(
-        args.get("tcr_rankings_path")
-        or ws.generated_tcr_rankings_path
-        or ws.default_tcr_rankings_path
-        or ""
+        explicit_tcr or ws.generated_tcr_rankings_path or ws.default_tcr_rankings_path or ""
     )
+    has_emb = bool(emb_path and Path(emb_path).expanduser().is_file())
+    has_tcr = bool(tcr_path and Path(tcr_path).expanduser().is_file())
     best_map = (
         ws.benchmark_audits[-1].get("best_by_domain_and_split", {}) if ws.benchmark_audits else {}
     )
@@ -254,22 +309,30 @@ def handle_publish_repository(ws: TrainerWorkspaceState, args: dict[str, Any]) -
             "domains_summarized": len(best_map),
         },
     )
-    emb_entry = ws.shared_repo.publish_slot(
-        slot="pmhc_embeddings_and_tcr_scores",
-        producer="trainer",
-        payload={
-            "representation_layer": str(args.get("representation_layer") or "finetuned/layer_30"),
-            "embeddings_path": emb_path or None,
-            "tcr_rankings_path": tcr_path or None,
-            "embeddings_or_scores_path": emb_path or tcr_path or None,
-            "score_semantics": "Uncalibrated binding-model scores and frozen layer-30 pMHC representations",
-        },
-        summary={
-            "representation_layer": str(args.get("representation_layer") or "finetuned/layer_30"),
-            "has_embeddings": bool(emb_path and Path(emb_path).exists()),
-            "has_tcr_rankings": bool(tcr_path and Path(tcr_path).exists()),
-        },
-    )
+    emb_entry: dict[str, Any] | None = None
+    if has_emb or has_tcr:
+        resolved_emb = str(Path(emb_path).expanduser().resolve()) if has_emb else None
+        resolved_tcr = str(Path(tcr_path).expanduser().resolve()) if has_tcr else None
+        emb_entry = ws.shared_repo.publish_slot(
+            slot="pmhc_embeddings_and_tcr_scores",
+            producer="trainer",
+            payload={
+                "representation_layer": str(
+                    args.get("representation_layer") or "finetuned/layer_30"
+                ),
+                "embeddings_path": resolved_emb,
+                "tcr_rankings_path": resolved_tcr,
+                "embeddings_or_scores_path": resolved_emb or resolved_tcr,
+                "score_semantics": "Uncalibrated binding-model scores and frozen layer-30 pMHC representations",
+            },
+            summary={
+                "representation_layer": str(
+                    args.get("representation_layer") or "finetuned/layer_30"
+                ),
+                "has_embeddings": has_emb,
+                "has_tcr_rankings": has_tcr,
+            },
+        )
     ws.repository_synced = True
     return {
         "status": "ok",
@@ -279,25 +342,36 @@ def handle_publish_repository(ws: TrainerWorkspaceState, args: dict[str, Any]) -
 
 
 def handle_submit(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict[str, Any]:
-    has_evidence = bool(
-        ws.inspected_releases
-        or ws.materialized_workspaces
-        or ws.partition_checks
-        or ws.dispatches
-        or ws.benchmark_audits
-        or ws.generated_embeddings_path
+    executed_dispatches = [d for d in ws.dispatches if d.get("dispatch_mode") == "execute"]
+    failed_exec = [d for d in executed_dispatches if d.get("status") != "executed_ok"]
+    later_train_succeeded = (
+        bool(ws.latest_checkpoint_path and ws.latest_checkpoint_path.is_file())
+        and bool(executed_dispatches)
+        and executed_dispatches[-1].get("status") == "executed_ok"
     )
-    if not has_evidence:
+    if failed_exec and not later_train_succeeded:
         return {
             "status": "gate_pending",
-            "reason": "Complete at least one release inspection, workspace materialization, job dispatch, or representation extraction before submitting.",
-            "next_actions": [
-                "inspect_sequential_releases",
-                "materialize_training_workspace",
-                "dispatch_trainer_job",
-                "extract_and_rank_for_recommender",
-            ],
+            "reason": (
+                "An executed Trainer job did not succeed (`status != executed_ok`). "
+                "Resolve the execution failure before submitting training delivery, or report "
+                "diagnostic findings via answer_trainer_query."
+            ),
+            "next_actions": ["dispatch_trainer_job", "answer_trainer_query"],
         }
+
+    verified_ckpts, _ = _collect_verified_checkpoints(ws)
+    if not verified_ckpts:
+        return {
+            "status": "gate_pending",
+            "reason": (
+                "submit_trainer_delivery requires at least one verified model checkpoint (.pt) on disk. "
+                "For release inspection, workspace planning (`validate_and_plan`), or Q&A tasks without "
+                "trained checkpoints, finish via answer_trainer_query instead."
+            ),
+            "next_actions": ["dispatch_trainer_job", "answer_trainer_query"],
+        }
+
     if ws.shared_repo is not None and not ws.repository_synced:
         return {
             "status": "gate_pending",
@@ -308,8 +382,10 @@ def handle_submit(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict[str, 
     delivery_path = ws.run_root / "delivery" / "trainer_delivery.json"
     payload = {
         "schema_version": "agentic_tph.trainer_delivery.1",
+        "mode": "closed_loop_trainer_delivery",
         "summary": str(args["summary"]),
         "recommended_regimes": list(args.get("recommended_regimes") or []),
+        "verified_checkpoint_uris": verified_ckpts,
         "inspected_release_count": len(ws.inspected_releases),
         "materialized_workspace_count": len(ws.materialized_workspaces),
         "dispatch_count": len(ws.dispatches),
@@ -334,6 +410,8 @@ def handle_submit(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict[str, 
     atomic_write_json(delivery_path, payload)
     return {
         "status": "submitted",
+        "mode": "closed_loop_trainer_delivery",
         "delivery_path": str(delivery_path),
+        "verified_checkpoint_count": len(verified_ckpts),
         "summary": payload["summary"],
     }

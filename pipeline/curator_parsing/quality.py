@@ -342,11 +342,7 @@ def verify_prefiltered(record, support=None):
     support_is_sufficient = support is not None and (
         support.get("status") == "supported"
         or (
-            support.get("status")
-            in {
-                "source_linked_extraction",
-                "direct_extraction_unlinked",
-            }
+            support.get("status") == "source_linked_extraction"
             and record.get("delivery_policy") == "direct_v1"
         )
     )

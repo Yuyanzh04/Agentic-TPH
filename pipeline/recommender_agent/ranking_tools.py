@@ -10,15 +10,38 @@ import numpy as np
 from pipeline.workspace.store import atomic_write_json
 
 from .prompts import PROFILE_SYSTEM_PROMPT
+from .state import RecommenderWorkspaceState
 from .scoring import (
+    HGB_SEEDS,
     build_corpus_statistics,
     build_feature_matrix,
     connected_author_components,
     fit_three_seed_hgb,
     rank_adaptive_hybrid,
     run_temporal_holdout_validation,
+    sample_query_training_candidates,
 )
-from .state import RecommenderWorkspaceState
+
+
+def _check_representations_ready(ws: RecommenderWorkspaceState) -> dict[str, Any] | None:
+    if not ws.embeddings or ws.embedding_source in {
+        "unloaded",
+        "missing_neural_representations",
+        "invalid_representations",
+    }:
+        return {
+            "status": "missing_representations",
+            "reason": (
+                "Verified 640-dimensional fine-tuned layer-30 ESM2 pMHC representations are required "
+                "before running holdout validation or candidate ranking."
+            ),
+        }
+    if ws.embedding_source == "sequence_kmer_projection" and not ws.allow_kmer_fallback:
+        return {
+            "status": "missing_representations",
+            "reason": "Synthetic k-mer fallback representations cannot be used for formal candidate scoring.",
+        }
+    return None
 
 
 def handle_synthesize_profiles(
@@ -109,6 +132,9 @@ def handle_validate_holdout(ws: RecommenderWorkspaceState, _args: dict[str, Any]
             "status": "precondition_failed",
             "reason": "Call inspect_histories_and_representations first.",
         }
+    rep_err = _check_representations_ready(ws)
+    if rep_err is not None:
+        return rep_err
     try:
         models, report = run_temporal_holdout_validation(
             researchers=list(ws.researchers.values()),
@@ -129,6 +155,9 @@ def handle_score_candidates(ws: RecommenderWorkspaceState, args: dict[str, Any])
             "status": "precondition_failed",
             "reason": "Call inspect_histories_and_representations first.",
         }
+    rep_err = _check_representations_ready(ws)
+    if rep_err is not None:
+        return rep_err
     if not ws.fitted_models:
         eligible = [r for r in ws.researchers.values() if len(set(r.history_target_ids)) >= 2]
         comp_map = connected_author_components(list(ws.researchers.values()))
@@ -149,26 +178,33 @@ def handle_score_candidates(ws: RecommenderWorkspaceState, args: dict[str, Any])
             universe_fit = sorted(t for t in ws.targets if t in ws.embeddings)
             X_all: list[np.ndarray] = []
             y_all: list[np.ndarray] = []
+            w_all: list[np.ndarray] = []
+            neg_rng = np.random.default_rng(HGB_SEEDS[0])
             for r in ws.researchers.values():
                 uniq = list(dict.fromkeys(t for t in r.history_target_ids if t in ws.embeddings))
                 if not uniq or len(universe_fit) <= len(uniq):
                     continue
                 pos_set = set(uniq)
+                sampled_cands, y_q, w_q = sample_query_training_candidates(
+                    universe_fit, pos_set, neg_rng, negatives_per_positive=20, max_negatives=100
+                )
+                if len(sampled_cands) == 0 or y_q.sum() == 0 or y_q.sum() == len(y_q):
+                    continue
                 X_q = build_feature_matrix(
                     visible_history=uniq,
-                    candidate_ids=universe_fit,
+                    candidate_ids=sampled_cands,
                     targets=ws.targets,
                     embeddings=ws.embeddings,
                     stats=stats_fit,
                 )
-                y_q = np.array([1 if c in pos_set else 0 for c in universe_fit], dtype=np.int32)
-                if 0 < y_q.sum() < len(y_q):
-                    X_all.append(X_q)
-                    y_all.append(y_q)
+                X_all.append(X_q)
+                y_all.append(y_q)
+                w_all.append(w_q)
             if X_all:
                 ws.fitted_models = fit_three_seed_hgb(
                     np.concatenate(X_all, axis=0),
                     np.concatenate(y_all, axis=0),
+                    sample_weight=np.concatenate(w_all, axis=0),
                 )
 
     top_k = max(1, min(25, int(args.get("top_k") or 5)))

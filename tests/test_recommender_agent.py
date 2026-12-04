@@ -88,6 +88,23 @@ def test_temporal_holdout_prevents_coauthor_component_leakage() -> None:
     assert "hgb" in report["methods"]
 
 
+def _write_finetuned_layer30_npz(path: Path, target_ids: list[str], seed: int = 13) -> Path:
+    rng = np.random.default_rng(seed)
+    mat = rng.normal(size=(len(target_ids), 640)).astype(np.float32)
+    np.savez_compressed(
+        path,
+        target_id=np.asarray(target_ids, dtype=np.str_),
+        finetuned_layer_30=mat,
+        vectors=mat,
+        encoder_source=np.asarray("finetuned", dtype=np.str_),
+        model_id=np.asarray("esm2-150M", dtype=np.str_),
+        requested_layer=np.asarray(30, dtype=np.int32),
+        effective_layer=np.asarray(30, dtype=np.int32),
+        embedding_dim=np.asarray(640, dtype=np.int32),
+    )
+    return path
+
+
 def test_standalone_recommender_agent_rejects_premature_submit(tmp_path: Path) -> None:
     pseudo = "QEFFIASGAAVDAIMWLFLECYDLQRATYHVGFT"
     targets = [
@@ -132,11 +149,15 @@ def test_standalone_recommender_agent_rejects_premature_submit(tmp_path: Path) -
             ("submit_recommender_delivery", {"summary": "Verified briefs ready."}),
         ]
     )
+    emb_path = _write_finetuned_layer30_npz(
+        tmp_path / "pmhc_layer30.npz", [t["canonical_target_id"] for t in targets]
+    )
     agent = RecommenderAgent(
         RecommenderAgentConfig(
             run_root=tmp_path / "rec_run",
             author_histories_path=a_path,
             candidate_targets_path=t_path,
+            embeddings_path=emb_path,
         ),
         clients=[client],
     )
@@ -218,6 +239,23 @@ def test_continual_shared_repo_reasoning_reports_and_idempotent_mail(
         encoding="utf-8",
     )
     repo.ingest_curator_delivery(curator_run_root=cur_r1, producer="curator")
+    ingested_targets = json.loads(
+        (repo.store_dir / "candidate_targets.json").read_text(encoding="utf-8")
+    )
+    shared_emb_npz = _write_finetuned_layer30_npz(
+        tmp_path / "shared_pmhc_layer30.npz",
+        [str(t["canonical_target_id"]) for t in ingested_targets],
+    )
+    repo.publish_slot(
+        slot="pmhc_embeddings_and_tcr_scores",
+        producer="trainer",
+        payload={
+            "representation_layer": "finetuned/layer_30",
+            "embeddings_path": str(shared_emb_npz),
+            "embeddings_or_scores_path": str(shared_emb_npz),
+        },
+        summary={"representation_layer": "finetuned/layer_30", "has_embeddings": True},
+    )
 
     # Round 1 RecommenderAgent inspects, reasons over R_ALICE, profiles, scores, builds reports & sends mail
     c1 = ScriptedRecommenderClient(
@@ -1167,12 +1205,16 @@ def test_agent_native_research_context_figures_and_multipage_visual_pdf(tmp_path
             ("submit_recommender_delivery", {"summary": "Visual reports verified and delivered."}),
         ]
     )
+    emb_vis_path = _write_finetuned_layer30_npz(
+        tmp_path / "vis_pmhc_layer30.npz", [str(t["canonical_target_id"]) for t in targets]
+    )
     agent = RecommenderAgent(
         RecommenderAgentConfig(
             run_root=tmp_path / "vis_run",
             author_histories_path=a_path,
             candidate_targets_path=t_path,
             paper_metadata_path=p_path,
+            embeddings_path=emb_vis_path,
             tcr_rankings_path=r_path,
         ),
         clients=[client],

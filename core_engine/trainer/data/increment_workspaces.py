@@ -245,6 +245,14 @@ def apply_capability_filter(
         "hla_length_mismatch": frame["hla"].str.len() != caps.hla_length,
         "alpha_too_long": alpha.str.len() > caps.chain_max,
         "beta_too_long": beta.str.len() > caps.chain_max,
+        **(
+            {
+                "alpha_not_variable_domain": (alpha.str.len() > 0) & (alpha.str.len() < 70),
+                "beta_not_variable_domain": (beta.str.len() > 0) & (beta.str.len() < 70),
+            }
+            if caps.chain_max == VARIABLE_DOMAIN_LENGTH
+            else {}
+        ),
         "chain_missing": (alpha.str.len() == 0)
         | (beta.str.len() == 0)
         | (frame["ab"].str.count("/") != 1),
