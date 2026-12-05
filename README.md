@@ -1,130 +1,62 @@
 # Agentic-TPH
 
-**Continual evolution of TCR–pMHC binding prediction with a multi-agent virtual dry–wet loop**
+[![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](pyproject.toml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
+[![Scope: Pan-MHC I & II](https://img.shields.io/badge/MHC-Human%20%26%20Non--Human%20Class%20I%2FII-0ea5e9.svg)](docs/architecture.md)
 
-Agentic-TPH is a multi-agent framework that connects experimental immunology studies, T-cell receptor (TCR)–peptide–major histocompatibility complex (pMHC) binding prediction, and personalized target prioritization in an iterative discovery cycle. Coordinating around a shared workspace across human and non-human MHC classes I and II (`human HLA class I`, `human HLA class II`, `non-human MHC class I`, and `non-human MHC class II`), three domain-specialized agents divide the loop:
+**Agentic-TPH** is an autonomous multi-agent framework for continuous T-cell receptor (TCR)–peptide–major histocompatibility complex (pMHC) data curation, binding prediction, and experimental target prioritization across human and non-human MHC classes I and II. Three domain-specialized agents—**Curator**, **Trainer**, and **Recommender**—coordinate around a versioned **Shared Workspace** to connect newly published immunology studies with updated predictors and candidate experiments.
 
-1. **Curator (`pipeline.curator_agent`)**: Extracts source-verified experimental TCR–pMHC binding pairs alongside researcher–pMHC publication profiles from four sources:
-   - **Public immune-receptor databases**: Queries and standardizes `IEDB`, `VDJdb`, and `McPAS-TCR`.
-   - **Article text and figures**: Searches bibliographic metadata across `Europe PMC`, `PubMed`, `OpenAlex`, `Crossref`, and `Semantic Scholar`, consolidates preprints and peer-reviewed versions of record by `DOI`/`PMID`, and reads open-access full text from `Europe PMC`, user-supplied local PDF/HTML/XML files, or a caller-configured `DocumentAcquisitionProvider` (`CURATOR_DOCUMENT_PROVIDER`), extracting prose and figure evidence with verified source coordinates.
-   - **Supplementary files**: Parses native spreadsheets (`XLSX`, `CSV`, `TSV`) deterministically in Python with cell-level row/column provenance and clone-identifier pairing across tables.
-   - **Article-linked external repositories**: Discovers and extracts tabular datasets deposited on `Zenodo`, `GitHub`, `NCBI GEO`, and `Figshare` while preserving parent study provenance.
-   Verified positive pairs are organized into four sequence-completeness levels (`Level I`–`Level IV`) and mapped to 34-position MHC binding-groove pseudosequences, while experimental non-binders and computational predictions are kept strictly separate.
+![Agentic-TPH Overview](./assets/overview.png)
 
-2. **Trainer (`pipeline.trainer_agent` & `core_engine.trainer`)**: Fine-tunes and evaluates `ESM2-150M` binding predictors across sequence completeness `Levels I`–`IV` and custom MHC domain or antigen subsets. Clusters identical receptor groups (including terminal `C`/`F`/`W` variants) to prevent split leakage, constructs unseen-peptide evaluation sets ($d = 1, 2, \ge 3$) under within-MHC 1:1 degree-balanced negative pairing, extracts 640-dimensional layer-30 pMHC embeddings, and ranks candidate paired $\alpha\beta$ TCR clonotypes per MHC domain.
+## Architecture Overview
 
-3. **Recommender (`pipeline.recommender_agent`)**: Resolves author identities via ORCID, institutional email, and coauthor metadata to construct researcher–pMHC publication histories. Prioritizes novel candidate pMHC targets aligned with each laboratory's host species, MHC class, and antigen focus by combining fine-tuned layer-30 pMHC embeddings with three-seed regularized histogram gradient-boosted decision trees over 38 domain-conservation, publication-history, and sequence-similarity features. Supports interactive natural-language target/investigator queries, unseen-peptide analysis, autonomous research-association network figure generation (`render_research_context_figures`), and multi-page visual PDF/HTML/Markdown recommendation reports (`report.pdf`, `report.html`, `report.md`).
+| Component | Package | Role | Shared Workspace I/O |
+| --- | --- | --- | --- |
+| **Curator** | `pipeline.curator_agent` | Extracts source-verified TCR–pMHC binding pairs and researcher–pMHC histories from public databases (`IEDB`, `VDJdb`, `McPAS-TCR`), articles, supplementary spreadsheets (`XLSX`/`CSV`/`TSV`), and external repositories (`Zenodo`, `GitHub`, `GEO`, `Figshare`) | Writes `curated_binding_pairs`, `researcher_pmhc_profiles` |
+| **Trainer** | `pipeline.trainer_agent` · `core_engine.trainer` | Materializes receptor-clustered, within-MHC 1:1 balanced workspaces; fine-tunes and evaluates `ESM2-150M` predictors across `Levels I`–`IV`; exports 640-d layer-30 pMHC representations and domain-matched TCR rankings | Reads `curated_binding_pairs`; writes `predictor_checkpoints`, `pmhc_embeddings_and_tcr_scores` |
+| **Recommender** | `pipeline.recommender_agent` | Resolves author identities via ORCID and coauthor networks; ranks novel candidate pMHC targets and paired $\alpha\beta$ TCR clonotypes; generates source-linked Markdown, HTML, and vector PDF reports | Reads profiles & representations; writes `researcher_summaries`, `recommendation_reports` |
+| **Shared Workspace** | `pipeline.workspace` | Versioned six-slot state store, end-to-end `Curator → Trainer → Recommender` coordinator, and `@agent_tool` / custom LLM plugin runtime | Coordinates all six workspace slots |
 
-All three agents read and write standardized artifacts in the **Shared Workspace (`pipeline.workspace`)**, and any agent can load custom laboratory tools or HTTP webhooks via `@agent_tool` and `--tool-plugin`.
+## Pan-MHC Sequence Completeness Tiers
 
-## Installation & Verification
+Expanding the hierarchical design of [Hi-TpH](https://github.com/Jiadong001/Hi-TpH) from human HLA class I to **human and non-human MHC classes I and II**, records and predictors are organized into four sequence tiers:
+
+| Tier | Peptide | MHC (34-aa groove) | CDR3$\alpha$ | CDR3$\beta$ | TRAV/J & TRBV/J | Full $V\alpha$ / $V\beta$ (70–127 aa) | Native Trainer CSV Columns |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | --- |
+| **Level I** | ✓ | | | ✓ | | | `pep`, `beta`, `label` |
+| **Level II** | ✓ | ✓ | | ✓ | | | `pep`, `hla`, `beta`, `label` |
+| **Level III** | ✓ | ✓ | ✓ | ✓ | | | `pep`, `hla`, `ab` (`CDR3a/CDR3b`), `label` |
+| **Level IV** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `pep`, `hla`, `ab` (`Va/Vb`), `label` |
+
+- **MHC pseudosequence (`hla`)**: Fixed 34-residue binding-groove representation across human HLA and non-human MHC classes I and II (NetMHCpan 4.1 / NetMHCIIpan 4.0).
+- **Peptide window**: `13` aa for MHC class I workspaces; `30` aa whenever MHC class II records are included.
+
+## Installation
 
 ```bash
+git clone https://github.com/Yuyanzh04/Agentic-TPH.git
+cd Agentic-TPH
+
 python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 
-# Verify installation and scientific contracts (~10s, no API keys or GPU required)
+# Run offline contract test suite (~10s, no API keys or GPU required)
 pytest -q
 ```
 
-## Quick Start (Functional Walkthrough with Included `examples/` Fixtures)
+Configure LLM API credentials (`*_API_BASE`, `*_API_KEY`, `*_MODEL`) in `.env` before running LLM-driven agents. For predictor training and embedding extraction, place pretrained [`facebook/esm2_t30_150M_UR50D`](https://huggingface.co/facebook/esm2_t30_150M_UR50D) weights under `./data/trainer_assets/esm2-150M/` alongside `./data/trainer_assets/manifest.json` (see [docs/trainer.md](docs/trainer.md)).
 
-The `examples/` directory includes a real CC BY 4.0 open-access viral immunology study (`PMC10009332.xml` & `articles.jsonl`: Clark et al., *Frontiers in Immunology* 2023, `DOI: 10.3389/fimmu.2022.1011935`, containing inline tetramer-sorted paired $\alpha\beta$ TCR tables across `HLA-A*02:01` influenza M1 and EBV epitopes; attribution in [examples/ATTRIBUTION.md](examples/ATTRIBUTION.md)) alongside multi-domain demonstration fixtures (`curated_pairs_demo.jsonl`, `eval_pairs_demo.csv`). For full data/checkpoint contracts and external archive access, see **[Functional Verification & Data/Checkpoint Guide](docs/reproducibility.md)**.
+## Quick Start
 
-### 1. Curator Agent: Preflight Check & Local Article/Table Parsing
+`examples/` ships a CC BY 4.0 open-access viral immunology study (`PMC10009332.xml` & `articles.jsonl`; [attribution](examples/ATTRIBUTION.md)) together with multi-domain demonstration fixtures (`curated_pairs_demo.jsonl`, `eval_pairs_demo.csv`).
 
-```bash
-# Verify configuration and local archive readiness without sending LLM requests
-python -m pipeline.curator_agent --preflight --goal "Verify readiness" --out ./runs/preflight --env-file .env
+### End-to-End Three-Agent Cycle
 
-# Parse the included example article manifest in source-only mode
-python -m pipeline.curator_agent \
-  --existing-inputs ./examples/articles.jsonl \
-  --source-only \
-  --goal "Extract experimentally verified TCR-pMHC binding pairs from the supplied study." \
-  --shared-workspace ./runs/shared_workspace \
-  --out ./runs/curator_example \
-  --env-file .env
-
-# Or parse your own article PDF/HTML/XML together with supplementary spreadsheets (XLSX/CSV/TSV)
-python -m pipeline.curator_agent \
-  --input-files ./my_paper.pdf ./Supp_Table_S1.xlsx \
-  --doi "10.1038/s41590-025-00001-1" \
-  --authors "First Author; Corresponding Author" \
-  --goal "Extract all experimentally confirmed TCR-pMHC binding pairs from the article and supplementary table." \
-  --shared-workspace ./runs/shared_workspace \
-  --out ./runs/my_paper_curation \
-  --env-file .env
-```
-
-### 2. Trainer CLI & Agent: Workspace Materialization, Training & Evaluation
-
-Place pretrained `facebook/esm2_t30_150M_UR50D` weights under `./data/trainer_assets/esm2-150M/` with `./data/trainer_assets/manifest.json` (see [docs/trainer.md](docs/trainer.md)).
+Run **Curator → Trainer → Recommender** via CLI:
 
 ```bash
-# Materialize a leak-free Level III workspace from curated binding pairs (no LLM key or GPU required)
-python scripts/run_trainer_native.py materialize-workspace \
-  --pairs ./examples/curated_pairs_demo.jsonl \
-  --level 3 \
-  --output-dir ./runs/demo_workspace
-
-# Train a pan-MHC Level III predictor on the materialized workspace (--pep-max-len 30 covers Class I & II)
-python scripts/run_trainer_native.py train \
-  --data-dir ./runs/demo_workspace \
-  --asset-root ./data/trainer_assets \
-  --model-id esm2-150M \
-  --level 3 \
-  --pep-max-len 30 \
-  --device cpu \
-  --precision fp32 \
-  --epochs 1 \
-  --output-dir ./runs/demo_trainer_model
-
-# Evaluate a trained checkpoint on a static-label evaluation CSV
-python scripts/run_trainer_native.py eval \
-  --test-csv ./examples/eval_pairs_demo.csv \
-  --asset-root ./data/trainer_assets \
-  --checkpoint ./runs/demo_trainer_model \
-  --level 3 \
-  --device cpu \
-  --precision fp32 \
-  --batch-size 16 \
-  --num-workers 0 \
-  --output-json ./runs/demo_eval_report.json
-
-# Or drive custom subset filtering, training, and evaluation in natural language
-python -m pipeline.trainer_agent \
-  --shared-workspace ./runs/shared_workspace \
-  --asset-root ./data/trainer_assets \
-  --allow-execute \
-  --run-root ./runs/trainer_agent \
-  --goal "Materialize a Level III training workspace from the shared workspace, train an ESM2-150M predictor, and summarize validation performance." \
-  --env-file .env
-```
-
-### 3. Recommender Agent, Interactive Queries & Full Three-Agent Loop
-
-```bash
-# Interactive researcher lookup and unseen-peptide TCR ranking
-python -m pipeline.recommender_agent \
-  --shared-workspace ./runs/shared_workspace \
-  --asset-root ./data/trainer_assets \
-  --run-root ./runs/recommender_query \
-  --goal "Identify which investigators studied GILGFVFTL (HLA-A*02:01) and SIINFEKL (H-2-Kb), and rank candidate paired TCRs for the single-mutant peptide SIITFEKL (H-2-Kb)." \
-  --env-file .env
-
-# Generate personalized pMHC target and TCR recommendation reports (Markdown/HTML/PDF)
-python -m pipeline.recommender_agent \
-  --shared-workspace ./runs/shared_workspace \
-  --run-root ./runs/recommender_reports \
-  --goal "Update researcher-pMHC profiles from the shared workspace, rank novel candidate pMHC targets and paired TCRs, and generate source-linked PDF reports." \
-  --env-file .env
-
-# Run all three agents (Curator -> Trainer -> Recommender) in one workflow:
-# Curator extracts multi-epitope paired TCRs from PMC10009332.xml while --seed-pairs seeds
-# cross-species/class pairs into SharedWorkspace; --allow-trainer-execute enables training.
 python -m pipeline.workspace \
   --run-root ./runs/cycle_01 \
   --shared-workspace ./runs/shared_workspace \
@@ -136,21 +68,114 @@ python -m pipeline.workspace \
   --env-file .env
 ```
 
-## Data Contracts & External Archive Availability
+Or invoke `AgenticWorkflow` from Python:
 
-See **[docs/reproducibility.md](docs/reproducibility.md)** for:
-- Exact CSV/JSONL/checkpoint schemas across **Curator**, **Trainer**, **Recommender**, and **SharedWorkspace**.
-- End-to-end verification commands using the shipped `examples/` fixtures, plus availability information for curated dataset releases and fine-tuned `ESM2-150M` checkpoints.
+```python
+from pathlib import Path
+from pipeline.workspace import AgenticWorkflow, WorkflowConfig
 
-## Document Acquisition, Copyright & Publisher Terms
+result = AgenticWorkflow(
+    WorkflowConfig(
+        run_root=Path("./runs/cycle_01"),
+        shared_workspace_root=Path("./runs/shared_workspace"),
+        existing_inputs=Path("./examples/articles.jsonl"),
+        curator_source_only=True,
+        seed_pairs_path=Path("./examples/curated_pairs_demo.jsonl"),
+        asset_root=Path("./data/trainer_assets"),
+        allow_trainer_execute=True,
+        env_file=Path(".env"),
+    )
+).run()
+```
 
-By default, **Curator** retrieves bibliographic metadata from public scholarly indexes (`Europe PMC`, `PubMed`, `OpenAlex`, `Crossref`, `Semantic Scholar`), open-access full text from `Europe PMC`, and datasets from public scientific repositories (`Zenodo`, `GitHub`, `NCBI GEO`, `Figshare`, `IEDB`, `VDJdb`, `McPAS-TCR`), or reads local files supplied directly via `--input-files` / `--existing-inputs`.
+### Running Individual Agents & Native Predictor CLI
 
-Automated scraping or paywall circumvention for subscription publisher content is **not** included. Users who wish to retrieve subscription or publisher-hosted full text programmatically must supply legitimately obtained local files or implement the `DocumentAcquisitionProvider` protocol (`connectors.literature_acquisition.provider`, configured via `CURATOR_DOCUMENT_PROVIDER=package.module:factory`) using authorized institutional or publisher Text and Data Mining (TDM) credentials in strict compliance with applicable copyright laws and each publisher's Terms of Service.
+**1. Curator — Literature, Spreadsheet & Repository Extraction**
 
-## Documentation
+```bash
+# Parse local PDF/HTML/XML and supplementary tables (XLSX/CSV/TSV) into Shared Workspace
+python -m pipeline.curator_agent \
+  --input-files ./study.pdf ./Supp_Table_S1.xlsx \
+  --doi "10.1038/s41590-025-00001-1" \
+  --goal "Extract experimentally confirmed TCR-pMHC binding pairs from the article and tables." \
+  --shared-workspace ./runs/shared_workspace \
+  --out ./runs/curator_study \
+  --env-file .env
+```
 
-See [docs/README.md](docs/README.md) for architecture, reproducibility, data contracts, training specifications, and recommendation protocols.
+**2. Trainer — Workspace Materialization, Fine-Tuning, Evaluation & Representation Export**
+
+```bash
+# Materialize a leak-free, within-MHC 1:1 balanced Level III workspace
+python scripts/run_trainer_native.py materialize-workspace \
+  --pairs ./examples/curated_pairs_demo.jsonl --level 3 --output-dir ./runs/demo_workspace
+
+# Train ESM2-150M (--device cuda --precision bf16 on GPU, or --device cpu --precision fp32)
+python scripts/run_trainer_native.py train \
+  --data-dir ./runs/demo_workspace --asset-root ./data/trainer_assets \
+  --model-id esm2-150M --level 3 --pep-max-len 30 --output-dir ./runs/demo_model
+
+# Evaluate on a held-out CSV, export layer-30 pMHC embeddings, or dispatch via TrainerAgent
+python scripts/run_trainer_native.py eval \
+  --test-csv ./examples/eval_pairs_demo.csv --asset-root ./data/trainer_assets \
+  --checkpoint ./runs/demo_model --level 3 --output-json ./runs/eval_report.json
+```
+
+**3. Recommender — Investigator Queries & Personalized Target/TCR Reports**
+
+```bash
+python -m pipeline.recommender_agent \
+  --shared-workspace ./runs/shared_workspace \
+  --run-root ./runs/recommender_reports \
+  --goal "Update researcher-pMHC profiles, rank domain-matched candidate pMHCs and paired TCRs, and generate source-linked PDF/HTML/Markdown reports." \
+  --env-file .env
+```
+
+### Extending Agents with Custom Tools (`@agent_tool`)
+
+Any Python callable decorated with `@agent_tool` can be loaded into `Curator`, `Trainer`, `Recommender`, or `AgenticWorkflow` via `--tool-plugin path/to/plugin.py`:
+
+```python
+from pipeline.workspace import agent_tool
+
+
+@agent_tool(description="Look up internal wet-lab peptide synthesis stock.")
+def check_peptide_inventory(peptide: str) -> dict:
+    return {"peptide": peptide, "in_stock": True}
+```
+
+## Repository Layout
+
+```text
+Agentic-TPH/
+├── assets/                 # Architecture overview figure
+├── connectors/             # OpenAI/Anthropic LLM clients & open-access document provider
+├── core_engine/
+│   ├── adapters/           # MHC taxonomy & allele normalization (human and non-human)
+│   ├── curator/            # Task contracts & HLA/MHC reference sequence mappers
+│   └── trainer/            # Native ESM2/PLM models, 34-aa pseudosequences & balanced splits
+├── pipeline/
+│   ├── curator_agent/      # Autonomous Curator CLI, public DB & external repo channels
+│   ├── curator_parsing/    # Text, spreadsheet & figure parsing with coordinate provenance
+│   ├── curator_science/    # Sequence verification, conflict detection & normalization gates
+│   ├── trainer_agent/      # Autonomous Trainer agent & validated job dispatcher
+│   ├── recommender_agent/  # Researcher disambiguation, hybrid HGB + ESM2 ranking & PDF reports
+│   └── workspace/          # Versioned 6-slot Shared Workspace & 3-agent workflow coordinator
+├── scripts/                # Standalone native Trainer CLI (run_trainer_native.py)
+├── examples/               # CC BY 4.0 article XML & multi-domain demo fixtures
+├── docs/                   # Architecture, data contracts, module guides & verification specs
+└── tests/                  # Offline contract tests for Curator, Trainer, Recommender & Workspace
+```
+
+## Documentation & Data Availability
+
+- **[Architecture & Shared Workspace](docs/architecture.md)** — Six-slot state contract, workflow orchestration, custom `@agent_tool` plugins, and `FunctionLLMClient`.
+- **[Curator Guide](docs/curator.md)** & **[Data Contract](docs/curator/data_contract.md)** — Multi-source extraction, sequence literal grounding, positivity criteria, and open-access / licensed TDM provider (`CURATOR_DOCUMENT_PROVIDER`) configuration.
+- **[Trainer Guide](docs/trainer.md)** — Sequence tiers (`Levels I`–`IV`), receptor-cluster splitting, within-MHC balanced negative pairing, and backbone asset manifest format.
+- **[Recommender Guide](docs/recommender.md)** — Author disambiguation, coauthor-masked holdout validation, layer-30 representation verification, and visual report synthesis.
+- **[Verification & Data/Checkpoint Guide](docs/reproducibility.md)** — Input/output schemas and access details for curated pan-MHC dataset releases and fine-tuned `ESM2-150M` checkpoints.
+
+By default, Curator retrieves metadata from public indexes and full text/tables from open-access repositories (`Europe PMC`, `Zenodo`, `GitHub`, `NCBI GEO`, `Figshare`, `IEDB`, `VDJdb`, `McPAS-TCR`) or local files; subscription publisher access requires user-supplied files or an institutionally licensed `DocumentAcquisitionProvider` in compliance with applicable copyright and publisher Terms of Service.
 
 ## License
 
