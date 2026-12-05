@@ -10,7 +10,7 @@ import numpy as np
 from pipeline.workspace.store import atomic_write_json
 
 from .prompts import PROFILE_SYSTEM_PROMPT
-from .state import RecommenderWorkspaceState
+from .state import RecommenderWorkspaceState, refresh_if_shared_repo_updated
 from .scoring import (
     HGB_SEEDS,
     build_corpus_statistics,
@@ -47,6 +47,7 @@ def _check_representations_ready(ws: RecommenderWorkspaceState) -> dict[str, Any
 def handle_synthesize_profiles(
     ws: RecommenderWorkspaceState, args: dict[str, Any]
 ) -> dict[str, Any]:
+    refresh_if_shared_repo_updated(ws)
     if not ws.inspected:
         return {
             "status": "precondition_failed",
@@ -127,6 +128,7 @@ def handle_synthesize_profiles(
 
 
 def handle_validate_holdout(ws: RecommenderWorkspaceState, _args: dict[str, Any]) -> dict[str, Any]:
+    refresh_if_shared_repo_updated(ws)
     if not ws.inspected:
         return {
             "status": "precondition_failed",
@@ -140,6 +142,7 @@ def handle_validate_holdout(ws: RecommenderWorkspaceState, _args: dict[str, Any]
             researchers=list(ws.researchers.values()),
             targets=ws.targets,
             embeddings=ws.embeddings,
+            papers=ws.known_papers,
         )
     except ValueError as exc:
         return {"status": "insufficient_components", "reason": str(exc)}
@@ -150,6 +153,7 @@ def handle_validate_holdout(ws: RecommenderWorkspaceState, _args: dict[str, Any]
 
 
 def handle_score_candidates(ws: RecommenderWorkspaceState, args: dict[str, Any]) -> dict[str, Any]:
+    refresh_if_shared_repo_updated(ws)
     if not ws.inspected:
         return {
             "status": "precondition_failed",
@@ -158,29 +162,33 @@ def handle_score_candidates(ws: RecommenderWorkspaceState, args: dict[str, Any])
     rep_err = _check_representations_ready(ws)
     if rep_err is not None:
         return rep_err
+    all_researchers = list(ws.researchers.values())
     if not ws.fitted_models:
-        eligible = [r for r in ws.researchers.values() if len(set(r.history_target_ids)) >= 2]
-        comp_map = connected_author_components(list(ws.researchers.values()))
+        eligible = [r for r in all_researchers if len(set(r.history_target_ids)) >= 2]
+        comp_map = connected_author_components(all_researchers)
         eligible_comps = {comp_map[r.researcher_id] for r in eligible}
         if len(eligible) >= 2 and len(eligible_comps) >= 2:
             models, report = run_temporal_holdout_validation(
-                researchers=list(ws.researchers.values()),
+                researchers=all_researchers,
                 targets=ws.targets,
                 embeddings=ws.embeddings,
+                papers=ws.known_papers,
             )
             ws.fitted_models = models
             ws.holdout_report = report
         else:
             stats_fit = build_corpus_statistics(
                 ws.targets,
-                [r.history_target_ids for r in ws.researchers.values()],
+                [r.history_target_ids for r in all_researchers],
+                researchers=all_researchers,
+                papers=ws.known_papers,
             )
             universe_fit = sorted(t for t in ws.targets if t in ws.embeddings)
             X_all: list[np.ndarray] = []
             y_all: list[np.ndarray] = []
             w_all: list[np.ndarray] = []
             neg_rng = np.random.default_rng(HGB_SEEDS[0])
-            for r in ws.researchers.values():
+            for r in all_researchers:
                 uniq = list(dict.fromkeys(t for t in r.history_target_ids if t in ws.embeddings))
                 if not uniq or len(universe_fit) <= len(uniq):
                     continue
@@ -188,18 +196,34 @@ def handle_score_candidates(ws: RecommenderWorkspaceState, args: dict[str, Any])
                 sampled_cands, y_q, w_q = sample_query_training_candidates(
                     universe_fit, pos_set, neg_rng, negatives_per_positive=20, max_negatives=100
                 )
-                if len(sampled_cands) == 0 or y_q.sum() == 0 or y_q.sum() == len(y_q):
-                    continue
-                X_q = build_feature_matrix(
-                    visible_history=uniq,
-                    candidate_ids=sampled_cands,
-                    targets=ws.targets,
-                    embeddings=ws.embeddings,
-                    stats=stats_fit,
+                if len(sampled_cands) > 0 and 0 < y_q.sum() < len(y_q):
+                    X_q = build_feature_matrix(
+                        visible_history=uniq,
+                        candidate_ids=sampled_cands,
+                        targets=ws.targets,
+                        embeddings=ws.embeddings,
+                        stats=stats_fit,
+                        researcher_id=r.researcher_id,
+                    )
+                    X_all.append(X_q)
+                    y_all.append(y_q)
+                    w_all.append(w_q)
+
+                cs_cands, y_cs, w_cs = sample_query_training_candidates(
+                    universe_fit, {uniq[0]}, neg_rng, negatives_per_positive=20, max_negatives=100
                 )
-                X_all.append(X_q)
-                y_all.append(y_q)
-                w_all.append(w_q)
+                if len(cs_cands) > 0 and 0 < y_cs.sum() < len(y_cs):
+                    X_cs = build_feature_matrix(
+                        visible_history=(),
+                        candidate_ids=cs_cands,
+                        targets=ws.targets,
+                        embeddings=ws.embeddings,
+                        stats=stats_fit,
+                        researcher_id=r.researcher_id,
+                    )
+                    X_all.append(X_cs)
+                    y_all.append(y_cs)
+                    w_all.append(w_cs * 0.5)
             if X_all:
                 ws.fitted_models = fit_three_seed_hgb(
                     np.concatenate(X_all, axis=0),
@@ -217,7 +241,9 @@ def handle_score_candidates(ws: RecommenderWorkspaceState, args: dict[str, Any])
     )
     stats = build_corpus_statistics(
         ws.targets,
-        [r.history_target_ids for r in ws.researchers.values()],
+        [r.history_target_ids for r in all_researchers],
+        researchers=all_researchers,
+        papers=ws.known_papers,
     )
     universe = sorted(t for t in ws.targets if t in ws.embeddings)
 
@@ -253,6 +279,7 @@ def handle_score_candidates(ws: RecommenderWorkspaceState, args: dict[str, Any])
             fitted_models=ws.fitted_models,
             profile=prof_obj,
             feedback_events=feedback_events,
+            researcher_id=rid,
             top_k=top_k,
             strict_species=strict_species,
             strict_mhc_class=strict_mhc_class,

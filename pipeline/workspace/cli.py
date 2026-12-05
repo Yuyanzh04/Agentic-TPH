@@ -102,6 +102,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-send-email", action="store_true", help="Authorize Recommender email dispatch."
     )
+    parser.add_argument(
+        "--resume", action="store_true", help="Resume an interrupted workflow run-root."
+    )
     return parser
 
 
@@ -135,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         "allow_trainer_execute": args.allow_trainer_execute,
         "tool_plugins": tuple(args.tool_plugin or ()),
         "allow_email_send": args.allow_send_email,
+        "resume": args.resume,
     }
     if args.trainer_goal:
         kwargs["trainer_goal"] = args.trainer_goal

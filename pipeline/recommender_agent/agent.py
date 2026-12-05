@@ -170,5 +170,7 @@ class RecommenderAgent:
             goal=goal,
             initial_context=initial_context,
             state_snapshot_fn=self.workspace.snapshot,
+            serialize_state_fn=self.workspace.to_checkpoint_dict,
+            restore_state_fn=self.workspace.restore_from_checkpoint_dict,
             resume=resume,
         )

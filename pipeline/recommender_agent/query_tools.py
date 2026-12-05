@@ -19,6 +19,7 @@ from .state import (
     _levenshtein_distance,
     _safe_dir_slug,
     handle_inspect,
+    refresh_if_shared_repo_updated,
 )
 
 
@@ -26,6 +27,7 @@ def handle_inspect_researcher_evidence(
     ws: RecommenderWorkspaceState, args: dict[str, Any]
 ) -> dict[str, Any]:
     """Fine-grained reading & reasoning tool over researcher trajectories and target evidence."""
+    refresh_if_shared_repo_updated(ws)
     if not ws.inspected:
         return {
             "status": "precondition_failed",
@@ -418,6 +420,8 @@ def handle_predict_de_novo(ws: RecommenderWorkspaceState, args: dict[str, Any]) 
 
     if not ws.inspected and (ws.shared_repo is not None or ws.candidate_targets_path is not None):
         handle_inspect(ws, {})
+    else:
+        refresh_if_shared_repo_updated(ws)
 
     pep = str(args.get("peptide") or "").strip().upper()
     allele = str(args.get("mhc_allele") or "").strip()
@@ -572,7 +576,12 @@ def handle_predict_de_novo(ws: RecommenderWorkspaceState, args: dict[str, Any]) 
             device=device,
         )
         q_npz = np.load(npz_out, allow_pickle=False)
-        q_vec = q_npz["layer_30"][0].astype(np.float32)
+        q_arr = (
+            q_npz["finetuned_layer_30"]
+            if "finetuned_layer_30" in q_npz.files
+            else q_npz["layer_30"]
+        )
+        q_vec = q_arr[0].astype(np.float32)
         q_norm = float(np.linalg.norm(q_vec))
         if q_norm > 0:
             q_vec = q_vec / q_norm

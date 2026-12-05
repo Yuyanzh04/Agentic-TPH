@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import gzip
 from pathlib import Path
@@ -54,3 +55,46 @@ class TrainerWorkspaceState:
             "shared_repository_bound": self.shared_repo is not None,
             "allow_execute": self.allow_execute,
         }
+
+    def to_checkpoint_dict(self) -> dict[str, Any]:
+        return {
+            "inspected_releases": list(self.inspected_releases),
+            "materialized_workspaces": list(self.materialized_workspaces),
+            "partition_checks": list(self.partition_checks),
+            "dispatches": list(self.dispatches),
+            "generated_embeddings_path": (
+                str(self.generated_embeddings_path) if self.generated_embeddings_path else None
+            ),
+            "generated_tcr_rankings_path": (
+                str(self.generated_tcr_rankings_path) if self.generated_tcr_rankings_path else None
+            ),
+            "latest_checkpoint_path": (
+                str(self.latest_checkpoint_path) if self.latest_checkpoint_path else None
+            ),
+            "latest_pair_count": int(self.latest_pair_count),
+            "repository_synced": bool(self.repository_synced),
+        }
+
+    def restore_from_checkpoint_dict(self, data: Mapping[str, Any]) -> None:
+        self.inspected_releases = [
+            dict(x) for x in (data.get("inspected_releases") or []) if isinstance(x, Mapping)
+        ]
+        self.materialized_workspaces = [
+            dict(x) for x in (data.get("materialized_workspaces") or []) if isinstance(x, Mapping)
+        ]
+        self.partition_checks = [
+            dict(x) for x in (data.get("partition_checks") or []) if isinstance(x, Mapping)
+        ]
+        self.dispatches = [
+            dict(x) for x in (data.get("dispatches") or []) if isinstance(x, Mapping)
+        ]
+        emb_p = data.get("generated_embeddings_path")
+        self.generated_embeddings_path = Path(str(emb_p)).expanduser().resolve() if emb_p else None
+        tcr_p = data.get("generated_tcr_rankings_path")
+        self.generated_tcr_rankings_path = (
+            Path(str(tcr_p)).expanduser().resolve() if tcr_p else None
+        )
+        ckpt_p = data.get("latest_checkpoint_path")
+        self.latest_checkpoint_path = Path(str(ckpt_p)).expanduser().resolve() if ckpt_p else None
+        self.latest_pair_count = int(data.get("latest_pair_count") or 0)
+        self.repository_synced = bool(data.get("repository_synced"))

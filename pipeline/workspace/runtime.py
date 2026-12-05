@@ -385,15 +385,56 @@ class ToolLoopAgentRuntime:
         goal: str,
         initial_context: Mapping[str, Any],
         state_snapshot_fn: Callable[[], dict[str, Any]],
+        serialize_state_fn: Callable[[], dict[str, Any]] | None = None,
+        restore_state_fn: Callable[[Mapping[str, Any]], None] | None = None,
         resume: bool = False,
     ) -> dict[str, Any]:
         self.run_root.mkdir(parents=True, exist_ok=True)
         started_at = _utc_now()
+        total_prompt_tokens = 0
+        total_completion_tokens = 0
+        final_submission: dict[str, Any] | None = None
+        status = "partial"
+        stop_reason = "max_turns_reached"
+
         if resume and self.state_path.exists():
             saved = json.loads(self.state_path.read_text(encoding="utf-8"))
             messages: list[dict[str, Any]] = list(saved.get("messages") or [])
             start_turn = int(saved.get("turn_count") or 0)
             started_at = str(saved.get("started_at_utc") or started_at)
+            total_prompt_tokens = int(saved.get("total_prompt_tokens") or 0)
+            total_completion_tokens = int(saved.get("total_completion_tokens") or 0)
+            saved_ckpt = saved.get("domain_checkpoint")
+            if restore_state_fn is not None and isinstance(saved_ckpt, Mapping):
+                restore_state_fn(saved_ckpt)
+            if saved.get("status") == "completed" and isinstance(
+                saved.get("final_submission"), dict
+            ):
+                final_submission = dict(saved["final_submission"])
+                status = "completed"
+                stop_reason = "resumed_already_completed"
+                result = {
+                    "schema_version": f"agentic_tph.{self.agent_role}_result.1",
+                    "agent_role": self.agent_role,
+                    "status": status,
+                    "stop_reason": stop_reason,
+                    "turn_count": start_turn,
+                    "goal": goal,
+                    "run_root": str(self.run_root),
+                    "trajectory_path": str(self.trajectory_path),
+                    "state_path": str(self.state_path),
+                    "started_at_utc": started_at,
+                    "completed_at_utc": _utc_now(),
+                    "usage_summary": {
+                        "prompt_tokens": total_prompt_tokens,
+                        "completion_tokens": total_completion_tokens,
+                        "total_tokens": total_prompt_tokens + total_completion_tokens,
+                    },
+                    "domain_state": state_snapshot_fn(),
+                    "submission": final_submission,
+                }
+                atomic_write_json(self.result_path, result)
+                return result
         else:
             user_prompt = (
                 f"Goal:\n{goal.strip()}\n\n"
@@ -406,12 +447,7 @@ class ToolLoopAgentRuntime:
             ]
             start_turn = 0
 
-        total_prompt_tokens = 0
-        total_completion_tokens = 0
-        final_submission: dict[str, Any] | None = None
-        status = "partial"
-        stop_reason = "max_turns_reached"
-
+        last_completed_turn = start_turn
         for turn in range(start_turn + 1, self.max_turns + 1):
             parsed, evidence, failover_attempts = self._call_with_channel_failover(messages)
             calls = (
@@ -497,17 +533,24 @@ class ToolLoopAgentRuntime:
                     stop_reason = "terminal_submission_accepted"
                     break
 
+            last_completed_turn = turn
             atomic_write_json(
                 self.state_path,
                 {
-                    "schema_version": f"agentic_tph.{self.agent_role}_state.1",
+                    "schema_version": f"agentic_tph.{self.agent_role}_state.2",
                     "agent_role": self.agent_role,
                     "goal": goal,
                     "started_at_utc": started_at,
                     "updated_at_utc": _utc_now(),
                     "turn_count": turn,
                     "status": status,
+                    "total_prompt_tokens": total_prompt_tokens,
+                    "total_completion_tokens": total_completion_tokens,
+                    "final_submission": final_submission,
                     "domain_state": state_snapshot_fn(),
+                    "domain_checkpoint": (
+                        serialize_state_fn() if serialize_state_fn is not None else None
+                    ),
                     "messages": messages,
                 },
             )
@@ -519,7 +562,7 @@ class ToolLoopAgentRuntime:
             "agent_role": self.agent_role,
             "status": status,
             "stop_reason": stop_reason,
-            "turn_count": locals().get("turn", start_turn),
+            "turn_count": last_completed_turn,
             "goal": goal,
             "run_root": str(self.run_root),
             "trajectory_path": str(self.trajectory_path),

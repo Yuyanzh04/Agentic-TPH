@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import datetime as dt
+import json
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,7 @@ class WorkflowConfig:
     allow_recommender_kmer_fallback: bool = False
     skip_trainer: bool = False
     skip_recommender: bool = False
+    resume: bool = False
     tool_plugins: tuple[str, ...] = ()
     trainer_goal: str = (
         "Inspect curated TCR-pMHC binding pairs in the shared workspace, plan or execute predictor updates, "
@@ -136,6 +138,8 @@ class AgenticWorkflow:
             argv.extend(["--authors", self.config.authors])
         for tp in self.config.tool_plugins:
             argv.extend(["--tool-plugin", tp])
+        if self.config.resume and (cur_out / "run_manifest.json").is_file():
+            argv.append("--resume")
 
         rc = int(run_curator_cli(argv))
         return {
@@ -144,12 +148,45 @@ class AgenticWorkflow:
             "curator_run_root": str(cur_out),
         }, cur_out
 
-    def run(self) -> dict[str, Any]:
+    def run(self, *, resume: bool | None = None) -> dict[str, Any]:
         from pipeline.recommender_agent.agent import RecommenderAgent, RecommenderAgentConfig
         from pipeline.trainer_agent.agent import TrainerAgent, TrainerAgentConfig
 
-        started_at = _utc_now()
-        curator_stage, effective_curator_root = self._run_curator_stage()
+        do_resume = self.config.resume if resume is None else bool(resume)
+        self.run_root.mkdir(parents=True, exist_ok=True)
+        wf_state_path = self.run_root / "workflow_state.json"
+        saved_wf: dict[str, Any] = {}
+        if do_resume and wf_state_path.is_file():
+            saved_wf = json.loads(wf_state_path.read_text(encoding="utf-8"))
+
+        started_at = str(saved_wf.get("started_at_utc") or _utc_now())
+
+        if (
+            do_resume
+            and isinstance(saved_wf.get("curator_result"), dict)
+            and saved_wf["curator_result"].get("status") in {"completed", "skipped"}
+        ):
+            curator_stage = dict(saved_wf["curator_result"])
+            saved_croot = saved_wf.get("effective_curator_root")
+            effective_curator_root = (
+                Path(str(saved_croot)).expanduser().resolve() if saved_croot else None
+            )
+        else:
+            curator_stage, effective_curator_root = self._run_curator_stage()
+            atomic_write_json(
+                wf_state_path,
+                {
+                    **saved_wf,
+                    "started_at_utc": started_at,
+                    "updated_at_utc": _utc_now(),
+                    "curator_result": curator_stage,
+                    "effective_curator_root": (
+                        str(effective_curator_root) if effective_curator_root else None
+                    ),
+                },
+            )
+            saved_wf = json.loads(wf_state_path.read_text(encoding="utf-8"))
+
         if curator_stage.get("status") == "failed":
             summary = {
                 "schema_version": "agentic_tph.workflow_result.1",
@@ -163,34 +200,54 @@ class AgenticWorkflow:
             atomic_write_json(self.run_root / "workflow_summary.json", summary)
             return summary
 
-        curator_bindings = self.workspace.ingest_curator_delivery(
-            release_root=self.config.release_root,
-            curator_run_root=effective_curator_root,
-            seed_pairs_path=self.config.seed_pairs_path,
-            author_histories_path=self.config.author_histories_path,
-            candidate_targets_path=self.config.candidate_targets_path,
-            paper_metadata_path=self.config.paper_metadata_path,
-            producer="curator",
-        )
+        if do_resume and saved_wf.get("ingest_completed") is True:
+            curator_bindings = dict(saved_wf.get("curator_workspace_bindings") or {})
+        else:
+            curator_bindings = self.workspace.ingest_curator_delivery(
+                release_root=self.config.release_root,
+                curator_run_root=effective_curator_root,
+                seed_pairs_path=self.config.seed_pairs_path,
+                author_histories_path=self.config.author_histories_path,
+                candidate_targets_path=self.config.candidate_targets_path,
+                paper_metadata_path=self.config.paper_metadata_path,
+                producer="curator",
+            )
+            saved_wf.update(
+                {
+                    "started_at_utc": started_at,
+                    "updated_at_utc": _utc_now(),
+                    "ingest_completed": True,
+                    "curator_workspace_bindings": curator_bindings,
+                }
+            )
+            atomic_write_json(wf_state_path, saved_wf)
 
         trainer_result: dict[str, Any] = {"status": "skipped"}
         if not self.config.skip_trainer:
-            trainer = TrainerAgent(
-                TrainerAgentConfig(
-                    run_root=self.run_root / "trainer_run",
-                    env_file=self.config.env_file,
-                    release_root=self.config.release_root,
-                    checkpoint_path=self.config.checkpoint_path,
-                    embeddings_root=self.config.embeddings_path,
-                    tcr_rankings_path=self.config.tcr_rankings_path,
-                    asset_root=self.config.asset_root,
-                    shared_repo_root=self.workspace.root,
-                    allow_execute=self.config.allow_trainer_execute,
-                ),
-                clients=self.clients,
-                extra_tools=self.trainer_extra_tools,
-            )
-            trainer_result = trainer.run(self.config.trainer_goal)
+            if (
+                do_resume
+                and saved_wf.get("trainer_completed") is True
+                and isinstance(saved_wf.get("trainer_result"), dict)
+            ):
+                trainer_result = dict(saved_wf["trainer_result"])
+            else:
+                trainer = TrainerAgent(
+                    TrainerAgentConfig(
+                        run_root=self.run_root / "trainer_run",
+                        env_file=self.config.env_file,
+                        release_root=self.config.release_root,
+                        checkpoint_path=self.config.checkpoint_path,
+                        embeddings_root=self.config.embeddings_path,
+                        tcr_rankings_path=self.config.tcr_rankings_path,
+                        asset_root=self.config.asset_root,
+                        shared_repo_root=self.workspace.root,
+                        allow_execute=self.config.allow_trainer_execute,
+                    ),
+                    clients=self.clients,
+                    extra_tools=self.trainer_extra_tools,
+                )
+                trainer_result = trainer.run(self.config.trainer_goal, resume=do_resume)
+
             trainer_sub = trainer_result.get("submission") or {}
             trainer_closed_loop_invalid = False
             if (
@@ -206,6 +263,19 @@ class AgenticWorkflow:
                 )
                 if not has_real_ckpt:
                     trainer_closed_loop_invalid = True
+
+            saved_wf.update(
+                {
+                    "updated_at_utc": _utc_now(),
+                    "trainer_result": trainer_result,
+                    "trainer_completed": bool(
+                        trainer_result.get("status") == "completed"
+                        and not trainer_closed_loop_invalid
+                    ),
+                }
+            )
+            atomic_write_json(wf_state_path, saved_wf)
+
             if trainer_result.get("status") != "completed" or trainer_closed_loop_invalid:
                 summary = {
                     "schema_version": "agentic_tph.workflow_result.1",
@@ -223,24 +293,39 @@ class AgenticWorkflow:
 
         recommender_result: dict[str, Any] = {"status": "skipped"}
         if not self.config.skip_recommender:
-            recommender = RecommenderAgent(
-                RecommenderAgentConfig(
-                    run_root=self.run_root / "recommender_run",
-                    env_file=self.config.env_file,
-                    author_histories_path=self.config.author_histories_path,
-                    candidate_targets_path=self.config.candidate_targets_path,
-                    paper_metadata_path=self.config.paper_metadata_path,
-                    embeddings_path=self.config.embeddings_path,
-                    tcr_rankings_path=self.config.tcr_rankings_path,
-                    asset_root=self.config.asset_root,
-                    shared_repo_root=self.workspace.root,
-                    allow_email_send=self.config.allow_email_send,
-                    allow_kmer_fallback=self.config.allow_recommender_kmer_fallback,
-                ),
-                clients=self.clients,
-                extra_tools=self.recommender_extra_tools,
-            )
-            recommender_result = recommender.run(self.config.recommender_goal)
+            if (
+                do_resume
+                and saved_wf.get("recommender_completed") is True
+                and isinstance(saved_wf.get("recommender_result"), dict)
+            ):
+                recommender_result = dict(saved_wf["recommender_result"])
+            else:
+                recommender = RecommenderAgent(
+                    RecommenderAgentConfig(
+                        run_root=self.run_root / "recommender_run",
+                        env_file=self.config.env_file,
+                        author_histories_path=self.config.author_histories_path,
+                        candidate_targets_path=self.config.candidate_targets_path,
+                        paper_metadata_path=self.config.paper_metadata_path,
+                        embeddings_path=self.config.embeddings_path,
+                        tcr_rankings_path=self.config.tcr_rankings_path,
+                        asset_root=self.config.asset_root,
+                        shared_repo_root=self.workspace.root,
+                        allow_email_send=self.config.allow_email_send,
+                        allow_kmer_fallback=self.config.allow_recommender_kmer_fallback,
+                    ),
+                    clients=self.clients,
+                    extra_tools=self.recommender_extra_tools,
+                )
+                recommender_result = recommender.run(self.config.recommender_goal, resume=do_resume)
+                saved_wf.update(
+                    {
+                        "updated_at_utc": _utc_now(),
+                        "recommender_result": recommender_result,
+                        "recommender_completed": recommender_result.get("status") == "completed",
+                    }
+                )
+                atomic_write_json(wf_state_path, saved_wf)
 
         overall_status = (
             "completed"

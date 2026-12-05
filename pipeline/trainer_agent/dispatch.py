@@ -160,6 +160,8 @@ def build_trainer_job_argv(
             argv.append("--fixed-validation")
         if params.get("class_weighted"):
             argv.append("--class-weighted")
+        if params.get("save_last_checkpoint"):
+            argv.append("--save-last-checkpoint")
         if params.get("warm_start"):
             argv.extend(
                 ["--warm-start", str(Path(str(params["warm_start"])).expanduser().resolve())]
@@ -245,6 +247,8 @@ def build_trainer_job_argv(
             argv.extend(["--device", str(params["device"])])
         if params.get("batch_size"):
             argv.extend(["--batch-size", str(int(params["batch_size"]))])
+        elif params.get("eval_batch_size") and int(params["eval_batch_size"]) < 32:
+            argv.extend(["--batch-size", str(int(params["eval_batch_size"]))])
         if params.get("eval_batch_size"):
             argv.extend(["--eval-batch-size", str(int(params["eval_batch_size"]))])
         if params.get("tcr_max_len"):

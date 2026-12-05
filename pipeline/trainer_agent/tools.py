@@ -121,6 +121,7 @@ def build_trainer_tools(ws: TrainerWorkspaceState) -> list[ToolDefinition]:
                 "negatives_per_positive": {"type": "integer"},
                 "fixed_validation": {"type": "boolean"},
                 "class_weighted": {"type": "boolean"},
+                "save_last_checkpoint": {"type": "boolean"},
                 "gradient_accumulation_steps": {"type": "integer"},
                 "warm_start": {"type": "string"},
                 "resume_checkpoint": {"type": "string"},

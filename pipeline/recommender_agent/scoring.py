@@ -13,6 +13,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import math
+import re
 from typing import Any
 
 import numpy as np
@@ -135,9 +136,32 @@ def connected_author_components(researchers: Sequence[ResearcherRecord]) -> dict
     return comp_by_author
 
 
+def _parse_pub_year(obj: Mapping[str, Any]) -> int | None:
+    if obj.get("published_year") is not None:
+        try:
+            yr = int(obj["published_year"])
+            if 1900 <= yr <= 2100:
+                return yr
+        except (TypeError, ValueError):
+            pass
+    for key in ("published_at", "publication_date", "month", "date", "year"):
+        val = obj.get(key)
+        if val not in (None, ""):
+            m = re.match(r"^(\d{4})", str(val).strip())
+            if m:
+                yr = int(m.group(1))
+                if 1900 <= yr <= 2100:
+                    return yr
+    return None
+
+
 def build_corpus_statistics(
     targets: Mapping[str, Mapping[str, Any]],
     histories: Sequence[Sequence[str]],
+    *,
+    researchers: Sequence[ResearcherRecord] = (),
+    papers: Mapping[str, Mapping[str, Any]] | None = None,
+    visible_targets_by_researcher: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     target_author_counts: Counter[str] = Counter()
     cooccur: dict[str, Counter[str]] = defaultdict(Counter)
@@ -151,11 +175,70 @@ def build_corpus_statistics(
                     cooccur[left][right] += 1
                     cooccur[right][left] += 1
 
+    paper_version_counts: dict[str, int] = {}
+    paper_years: dict[str, int] = {}
+    if papers:
+        for pid, pmeta in papers.items():
+            if not isinstance(pmeta, Mapping):
+                continue
+            spid = str(pid)
+            aids = pmeta.get("article_ids") if isinstance(pmeta.get("article_ids"), list) else []
+            ver = max(1, int(pmeta.get("version_count") or len(aids) or 1))
+            paper_version_counts[spid] = ver
+            yr = _parse_pub_year(pmeta)
+            if yr is not None:
+                paper_years[spid] = yr
+
+    for tmeta in targets.values():
+        t_yr = _parse_pub_year(tmeta)
+        if t_yr is not None:
+            for pid in tmeta.get("paper_ids") or []:
+                paper_years.setdefault(str(pid), t_yr)
+
+    max_corpus_year = max(paper_years.values()) if paper_years else None
+
+    coauthor_target_counts: dict[str, Counter[str]] = {}
+    coauthor_totals: dict[str, int] = {}
+    if researchers:
+        paper_to_rids: dict[str, list[str]] = defaultdict(list)
+        vis_by_rid: dict[str, set[str]] = {}
+        for r in researchers:
+            for pid in r.paper_ids:
+                paper_to_rids[str(pid)].append(r.researcher_id)
+            raw_vis = (
+                visible_targets_by_researcher[r.researcher_id]
+                if (
+                    visible_targets_by_researcher is not None
+                    and r.researcher_id in visible_targets_by_researcher
+                )
+                else r.history_target_ids
+            )
+            vis_by_rid[r.researcher_id] = {str(t) for t in raw_vis if str(t) in targets}
+
+        for r in researchers:
+            coauthors = {
+                other
+                for pid in r.paper_ids
+                for other in paper_to_rids.get(str(pid), ())
+                if other != r.researcher_id
+            }
+            coauthor_totals[r.researcher_id] = len(coauthors)
+            c_counts: Counter[str] = Counter()
+            for co_rid in coauthors:
+                for tid in vis_by_rid.get(co_rid, set()):
+                    c_counts[tid] += 1
+            coauthor_target_counts[r.researcher_id] = c_counts
+
     max_pop = max(target_author_counts.values(), default=1)
     return {
         "target_author_counts": target_author_counts,
         "cooccur": cooccur,
         "max_popularity": max(1, max_pop),
+        "paper_version_counts": paper_version_counts,
+        "paper_years": paper_years,
+        "max_corpus_year": max_corpus_year,
+        "coauthor_target_counts": coauthor_target_counts,
+        "coauthor_totals": coauthor_totals,
     }
 
 
@@ -204,25 +287,35 @@ def build_feature_matrix(
     targets: Mapping[str, Mapping[str, Any]],
     embeddings: Mapping[str, np.ndarray],
     stats: Mapping[str, Any],
+    researcher_id: str | None = None,
 ) -> np.ndarray:
     """Compute the 38 researcher-candidate features aligned with Methods."""
+    n = len(candidate_ids)
+    if n == 0:
+        return np.zeros((0, len(FEATURE_NAMES)), dtype=np.float32)
+
     hist = list(
         dict.fromkeys(
             str(tid) for tid in visible_history if str(tid) in targets and str(tid) in embeddings
         )
     )
-    if not hist:
-        raise ValueError("visible_history must contain at least one embedded target")
+    has_hist = len(hist) > 0
 
-    n = len(candidate_ids)
-    hist_vecs = np.stack([embeddings[t] for t in hist], axis=0)
     cand_vecs = np.stack([embeddings[cid] for cid in candidate_ids], axis=0)
-    sim_matrix = cand_vecs @ hist_vecs.T
-    emb_max = sim_matrix.max(axis=1)
-    emb_mean = sim_matrix.mean(axis=1)
-    emb_min = sim_matrix.min(axis=1)
-    emb_top3 = np.sort(sim_matrix, axis=1)[:, -min(3, len(hist)) :].mean(axis=1)
-    emb_legacy = 0.7 * emb_max + 0.3 * emb_mean
+    if has_hist:
+        hist_vecs = np.stack([embeddings[t] for t in hist], axis=0)
+        sim_matrix = cand_vecs @ hist_vecs.T
+        emb_max = sim_matrix.max(axis=1)
+        emb_mean = sim_matrix.mean(axis=1)
+        emb_min = sim_matrix.min(axis=1)
+        emb_top3 = np.sort(sim_matrix, axis=1)[:, -min(3, len(hist)) :].mean(axis=1)
+        emb_legacy = 0.7 * emb_max + 0.3 * emb_mean
+    else:
+        emb_max = np.zeros(n, dtype=np.float32)
+        emb_mean = np.zeros(n, dtype=np.float32)
+        emb_min = np.zeros(n, dtype=np.float32)
+        emb_top3 = np.zeros(n, dtype=np.float32)
+        emb_legacy = np.zeros(n, dtype=np.float32)
 
     bio_fields = ("mhc_class", "mhc_species", "mhc_allele", "antigen", "category")
     hist_bio: dict[str, set[str]] = {f: set() for f in bio_fields}
@@ -234,12 +327,25 @@ def build_feature_matrix(
         for pid in tmeta.get("paper_ids") or []:
             if pid:
                 hist_papers.add(str(pid))
-    hist_cov = sum(bool(hist_bio[f]) for f in bio_fields) / float(len(bio_fields))
+    hist_cov = (
+        sum(bool(hist_bio[f]) for f in bio_fields) / float(len(bio_fields)) if has_hist else 0.0
+    )
 
     pop_counts: Counter[str] = stats["target_author_counts"]
     cooccur: Mapping[str, Counter[str]] = stats["cooccur"]
     max_pop = float(max(1, int(stats["max_popularity"])))
     scale = math.log1p(max_pop)
+    paper_ver_map: Mapping[str, int] = stats.get("paper_version_counts") or {}
+    paper_years: Mapping[str, int] = stats.get("paper_years") or {}
+    max_corpus_year: int | None = stats.get("max_corpus_year")
+    coauthor_counts_for_rid: Mapping[str, int] = (
+        ((stats.get("coauthor_target_counts") or {}).get(researcher_id) or {})
+        if researcher_id
+        else {}
+    )
+    coauthor_total_for_rid = (
+        int(((stats.get("coauthor_totals") or {}).get(researcher_id) or 0)) if researcher_id else 0
+    )
 
     rows = np.zeros((n, len(FEATURE_NAMES)), dtype=np.float32)
     rows[:, 4] = emb_max
@@ -247,27 +353,64 @@ def build_feature_matrix(
     rows[:, 6] = emb_min
     rows[:, 7] = emb_top3
     rows[:, 8] = emb_legacy
-    rows[:, 11] = math.log1p(len(hist))
-    rows[:, 12] = math.log1p(max(1, len(hist_papers)))
-    rows[:, 23] = hist_cov
-    rows[:, 24] = float(hist_cov == 0.0)
-    rows[:, 33] = 1.0
+    if has_hist:
+        hist_ver_sum = (
+            sum(max(1, int(paper_ver_map.get(pid, 1))) for pid in hist_papers)
+            if hist_papers
+            else len(hist)
+        )
+        rows[:, 11] = math.log1p(len(hist))
+        rows[:, 12] = math.log1p(max(1, hist_ver_sum))
+        rows[:, 23] = hist_cov
+        rows[:, 24] = float(hist_cov == 0.0)
+        rows[:, 33] = 1.0
+    else:
+        rows[:, 11] = 0.0
+        rows[:, 12] = 0.0
+        rows[:, 23] = 0.0
+        rows[:, 24] = 1.0
+        rows[:, 33] = 0.0
 
     for idx, cid in enumerate(candidate_ids):
         meta = targets[cid]
-        paper_cnt = float(meta.get("paper_count") or max(1, len(meta.get("paper_ids") or [])))
+        pids = [str(p) for p in (meta.get("paper_ids") or []) if p]
+        raw_paper_cnt = float(meta.get("paper_count") or len(pids))
         pop_val = float(pop_counts.get(cid, 0))
-        author_cnt = float(meta.get("author_count") or pop_val)
-        recency = float(meta.get("recency_score") or pop_val)
+        pub_paper_cnt = raw_paper_cnt if raw_paper_cnt > 0.0 else pop_val
+        author_cnt = float(
+            meta["author_count"] if meta.get("author_count") is not None else pop_val
+        )
+        ver_default = (
+            float(sum(max(1, int(paper_ver_map.get(p, 1))) for p in pids))
+            if pids
+            else pub_paper_cnt
+        )
+        version_cnt = float(
+            meta["version_count"] if meta.get("version_count") is not None else ver_default
+        )
 
-        cf_vals = [float(cooccur.get(cid, {}).get(ht, 0)) for ht in hist]
+        if meta.get("recency_score") is not None:
+            recency = float(meta["recency_score"])
+        elif meta.get("recent_paper_count") is not None:
+            recency = math.log1p(max(0.0, float(meta["recent_paper_count"])))
+        elif max_corpus_year is not None and pids:
+            recent_p = sum(
+                1
+                for p in pids
+                if paper_years.get(p) is not None and paper_years[p] >= max_corpus_year - 1
+            )
+            recency = math.log1p(float(recent_p))
+        else:
+            recency = 0.0
+
+        cf_vals = [float(cooccur.get(cid, {}).get(ht, 0)) for ht in hist] if has_hist else []
         cf_sum = float(sum(cf_vals))
         cf_max = float(max(cf_vals, default=0.0))
 
-        rows[idx, 0] = math.log1p(max(0.0, pop_val))
+        rows[idx, 0] = math.log1p(max(0.0, pub_paper_cnt))
         rows[idx, 1] = recency
         rows[idx, 2] = math.log1p(max(0.0, author_cnt))
-        rows[idx, 3] = math.log1p(max(0.0, paper_cnt))
+        rows[idx, 3] = math.log1p(max(0.0, version_cnt))
         rows[idx, 9] = cf_sum
         rows[idx, 10] = cf_max
 
@@ -277,7 +420,9 @@ def build_feature_matrix(
             known = bool(c_vals)
             if known:
                 known_cnt += 1
-            rows[idx, 13 + 2 * fi] = 1.0 if (known and bool(c_vals & hist_bio[f])) else 0.0
+            rows[idx, 13 + 2 * fi] = (
+                1.0 if (has_hist and known and bool(c_vals & hist_bio[f])) else 0.0
+            )
             rows[idx, 14 + 2 * fi] = 1.0 if known else 0.0
 
         cand_cov = known_cnt / float(len(bio_fields))
@@ -289,10 +434,18 @@ def build_feature_matrix(
         sb = _species_bucket(meta.get("mhc_species"))
         rows[idx, 30 + ("human", "nonhuman", "unknown").index(sb)] = 1.0
 
+        dyn_co_hits = float(coauthor_counts_for_rid.get(cid, 0))
+        if dyn_co_hits > 0.0:
+            co_aff = math.log1p(dyn_co_hits) / math.log1p(max(1, coauthor_total_for_rid))
+        elif meta.get("coauthor_affinity") is not None:
+            co_aff = float(meta["coauthor_affinity"])
+        else:
+            co_aff = 0.0
+
         rows[idx, 34] = math.log1p(max(0.0, pop_val)) / scale
-        rows[idx, 35] = math.log1p(cf_sum / max(1, len(hist))) / scale
-        rows[idx, 36] = math.log1p(cf_max) / scale
-        rows[idx, 37] = float(meta.get("coauthor_affinity") or 0.0)
+        rows[idx, 35] = math.log1p(cf_sum / max(1, len(hist))) / scale if has_hist else 0.0
+        rows[idx, 36] = math.log1p(cf_max) / scale if has_hist else 0.0
+        rows[idx, 37] = co_aff
 
     return rows
 
@@ -382,6 +535,7 @@ def run_temporal_holdout_validation(
     researchers: Sequence[ResearcherRecord],
     targets: Mapping[str, Mapping[str, Any]],
     embeddings: Mapping[str, np.ndarray],
+    papers: Mapping[str, Mapping[str, Any]] | None = None,
     ks: Sequence[int] = (10, 50, 100),
 ) -> tuple[list[HistGradientBoostingClassifier], dict[str, Any]]:
     """Online continual holdout check for RecommenderAgent over a live SharedRepository."""
@@ -404,9 +558,13 @@ def run_temporal_holdout_validation(
     train_authors = [r for r in eligible if comp_map[r.researcher_id] not in val_comps]
     val_authors = [r for r in eligible if comp_map[r.researcher_id] in val_comps]
 
+    visible_map = {r.researcher_id: r.history_target_ids[:-1] for r in eligible}
     stats = build_corpus_statistics(
         targets,
         [r.history_target_ids[:-1] for r in train_authors],
+        researchers=researchers,
+        papers=papers,
+        visible_targets_by_researcher=visible_map,
     )
     universe = sorted(t for t in targets if t in embeddings)
 
@@ -424,18 +582,36 @@ def run_temporal_holdout_validation(
         sampled_cands, y_q, w_q = sample_query_training_candidates(
             cands, pos, neg_rng, negatives_per_positive=20, max_negatives=100
         )
-        if len(sampled_cands) == 0 or y_q.sum() == 0 or y_q.sum() == len(y_q):
-            continue
-        X_q = build_feature_matrix(
-            visible_history=vis,
-            candidate_ids=sampled_cands,
-            targets=targets,
-            embeddings=embeddings,
-            stats=stats,
+        if len(sampled_cands) > 0 and 0 < y_q.sum() < len(y_q):
+            X_q = build_feature_matrix(
+                visible_history=vis,
+                candidate_ids=sampled_cands,
+                targets=targets,
+                embeddings=embeddings,
+                stats=stats,
+                researcher_id=r.researcher_id,
+            )
+            X_blocks.append(X_q)
+            y_blocks.append(y_q)
+            w_blocks.append(w_q)
+
+        # Also include initial zero-history (`has_history=0.0`) entry query so cold-start feature variance is learned
+        cs_pos = {uniq[0]}
+        cs_cands, y_cs, w_cs = sample_query_training_candidates(
+            universe, cs_pos, neg_rng, negatives_per_positive=20, max_negatives=100
         )
-        X_blocks.append(X_q)
-        y_blocks.append(y_q)
-        w_blocks.append(w_q)
+        if len(cs_cands) > 0 and 0 < y_cs.sum() < len(y_cs):
+            X_cs = build_feature_matrix(
+                visible_history=(),
+                candidate_ids=cs_cands,
+                targets=targets,
+                embeddings=embeddings,
+                stats=stats,
+                researcher_id=r.researcher_id,
+            )
+            X_blocks.append(X_cs)
+            y_blocks.append(y_cs)
+            w_blocks.append(w_cs * 0.5)
 
     if not X_blocks:
         raise ValueError("insufficient positive/negative training examples for HGB fitting")
@@ -476,6 +652,7 @@ def run_temporal_holdout_validation(
                 targets=targets,
                 embeddings=embeddings,
                 stats=stats,
+                researcher_id=r.researcher_id,
             )
             score_map = {
                 "popularity": X_val[:, 0],
@@ -895,6 +1072,7 @@ def rank_adaptive_hybrid(
     fitted_models: Sequence[Any],
     profile: Mapping[str, Any] | None = None,
     feedback_events: Sequence[Mapping[str, Any]] = (),
+    researcher_id: str | None = None,
     top_k: int = 10,
     strict_species: bool = True,
     strict_mhc_class: bool = True,
@@ -946,35 +1124,27 @@ def rank_adaptive_hybrid(
         scoped_cands, targets, profile, preferred_mhc_alleles=pref_mhc
     )
 
+    X = build_feature_matrix(
+        visible_history=scoped_hist,
+        candidate_ids=scoped_cands,
+        targets=targets,
+        embeddings=embeddings,
+        stats=stats,
+        researcher_id=researcher_id,
+    )
+    pop_prior = _min_max_norm(X[:, 0])
     if len(scoped_hist) > 0:
-        X = build_feature_matrix(
-            visible_history=scoped_hist,
-            candidate_ids=scoped_cands,
-            targets=targets,
-            embeddings=embeddings,
-            stats=stats,
-        )
-        pop_prior = _min_max_norm(X[:, 0])
         knn_raw = (0.7 * X[:, 4] + 0.3 * X[:, 5]).astype(np.float32)
         knn_norm = _min_max_norm(knn_raw)
         co_sum = X[:, 9].astype(np.float32)
     else:
-        X = None
-        pop_arr = np.array(
-            [
-                np.log1p(float((stats.get("target_author_counts") or {}).get(cid, 0)))
-                for cid in scoped_cands
-            ],
-            dtype=np.float32,
-        )
-        pop_prior = _min_max_norm(pop_arr)
         knn_norm = np.zeros(len(scoped_cands), dtype=np.float32)
         co_sum = np.array(
             [float((stats.get("target_author_counts") or {}).get(cid, 0)) for cid in scoped_cands],
             dtype=np.float32,
         )
 
-    if fitted_models and X is not None:
+    if fitted_models:
         hgb_raw = score_with_hgb_ensemble(fitted_models, X)
         hgb_norm = _min_max_norm(hgb_raw)
     else:
@@ -982,14 +1152,27 @@ def rank_adaptive_hybrid(
         hgb_norm = np.zeros(len(scoped_cands), dtype=np.float32)
 
     if tier == "cold_start":
-        # Cold-start: zero prior targets -> semantic alignment + layer-30 medoid centrality + literature support
+        # Cold-start (`has_history=0.0`): semantic alignment + layer-30 medoid centrality + coauthor/HGB/literature signal
         cand_mat = np.stack([embeddings[c] for c in scoped_cands]).astype(np.float32)
         centroid = cand_mat.mean(axis=0)
         c_norm = float(np.linalg.norm(centroid))
         if c_norm > 1e-8:
             centroid = centroid / c_norm
         medoid_sim = _min_max_norm(cand_mat @ centroid)
-        hybrid = (0.60 * sem_scores + 0.25 * medoid_sim + 0.15 * pop_prior).astype(np.float32)
+        coauthor_col = X[:, 37].astype(np.float32)
+        coauthor_bonus = _min_max_norm(coauthor_col) if float(coauthor_col.max()) > 0.0 else 0.0
+        if fitted_models:
+            hybrid = (
+                0.50 * sem_scores
+                + 0.20 * medoid_sim
+                + 0.15 * hgb_norm
+                + 0.10 * pop_prior
+                + 0.05 * coauthor_bonus
+            ).astype(np.float32)
+        else:
+            hybrid = (
+                0.55 * sem_scores + 0.25 * medoid_sim + 0.15 * pop_prior + 0.05 * coauthor_bonus
+            ).astype(np.float32)
         knn_display = medoid_sim
     elif tier == "sparse_history":
         # Sparse history (1-2 targets): lean on layer-30 biological similarity + semantic profile

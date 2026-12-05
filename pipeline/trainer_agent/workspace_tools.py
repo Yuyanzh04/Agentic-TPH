@@ -149,7 +149,21 @@ def handle_inspect_releases(
         ckpt_data = (ckpt_slot.get("payload") or {}).get("data") or {}
         if ckpt_slot.get("status") == "ready":
             prior_ckpt_pairs = int(ckpt_data.get("trained_pair_count") or 0)
-            prior_has_ckpt = True
+            valid_prior_ckpts = [
+                Path(str(u)).expanduser().resolve()
+                for u in (ckpt_data.get("checkpoint_uris") or [])
+                if str(u).strip() and Path(str(u)).expanduser().is_file()
+            ]
+            if valid_prior_ckpts:
+                prior_has_ckpt = True
+                if ws.latest_checkpoint_path is None:
+                    ws.latest_checkpoint_path = valid_prior_ckpts[-1]
+    if (
+        not prior_has_ckpt
+        and ws.default_checkpoint_path is not None
+        and ws.default_checkpoint_path.is_file()
+    ):
+        prior_has_ckpt = True
     if rel_path is None and ws.default_release_root is not None:
         rel_path = ws.default_release_root
 
@@ -200,6 +214,11 @@ def handle_inspect_releases(
         "level_IV_total": sum(domain_level4.values()),
         "prior_champion_records": prior_total,
         "new_records_since_prior": delta,
+        "bound_checkpoint_path": (
+            str(ws.latest_checkpoint_path or ws.default_checkpoint_path)
+            if (ws.latest_checkpoint_path or ws.default_checkpoint_path)
+            else None
+        ),
         "retrain_policy_decision": decision.to_dict(),
         "supported_backbones": sorted(MODEL_CATALOG),
         "sequence_width_contract": {

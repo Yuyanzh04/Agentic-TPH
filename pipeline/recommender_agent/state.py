@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import pickle
 import re
 from typing import Any
 
@@ -108,6 +110,20 @@ class RecommenderWorkspaceState:
     rendered_bundles: dict[str, dict[str, Any]] = field(default_factory=dict)
     dispatch_receipts: list[dict[str, Any]] = field(default_factory=list)
     verification_report: dict[str, Any] | None = None
+    _explicit_paths: set[str] = field(default_factory=set)
+    bound_slot_revisions: dict[str, int] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for attr in (
+            "author_histories_path",
+            "candidate_targets_path",
+            "paper_metadata_path",
+            "embeddings_path",
+            "tcr_rankings_path",
+            "checkpoint_path",
+        ):
+            if getattr(self, attr) is not None:
+                self._explicit_paths.add(attr)
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -116,6 +132,8 @@ class RecommenderWorkspaceState:
             "stale_or_updated_researcher_count": len(self.stale_researcher_ids),
             "candidate_target_count": len(self.targets),
             "embedding_source": self.embedding_source,
+            "bound_slot_revisions": dict(self.bound_slot_revisions),
+            "fitted_model_count": len(self.fitted_models),
             "synthesized_profile_count": len(self.profiles),
             "temporal_holdout_validated": self.holdout_report is not None,
             "ranked_researcher_count": len(self.rankings_by_researcher),
@@ -128,6 +146,139 @@ class RecommenderWorkspaceState:
                 self.verification_report.get("status") if self.verification_report else None
             ),
         }
+
+    def to_checkpoint_dict(self) -> dict[str, Any]:
+        fitted_models_path: str | None = None
+        if self.fitted_models:
+            self.run_root.mkdir(parents=True, exist_ok=True)
+            pkl_path = self.run_root / "fitted_hgb_models.pkl"
+            tmp_pkl = self.run_root / f".fitted_hgb_models.{id(self)}.tmp"
+            tmp_pkl.write_bytes(pickle.dumps(self.fitted_models))
+            tmp_pkl.replace(pkl_path)
+            fitted_models_path = str(pkl_path)
+
+        return {
+            "author_histories_path": (
+                str(self.author_histories_path) if self.author_histories_path else None
+            ),
+            "candidate_targets_path": (
+                str(self.candidate_targets_path) if self.candidate_targets_path else None
+            ),
+            "paper_metadata_path": (
+                str(self.paper_metadata_path) if self.paper_metadata_path else None
+            ),
+            "embeddings_path": str(self.embeddings_path) if self.embeddings_path else None,
+            "tcr_rankings_path": str(self.tcr_rankings_path) if self.tcr_rankings_path else None,
+            "checkpoint_path": str(self.checkpoint_path) if self.checkpoint_path else None,
+            "explicit_paths": sorted(self._explicit_paths),
+            "bound_slot_revisions": dict(self.bound_slot_revisions),
+            "inspected": bool(self.inspected),
+            "de_novo_target_ids": sorted(self.de_novo_target_ids),
+            "de_novo_targets": {
+                tid: dict(self.targets[tid])
+                for tid in self.de_novo_target_ids
+                if tid in self.targets
+            },
+            "de_novo_tcr_partners": {
+                tid: list(self.tcr_partners_by_target[tid])
+                for tid in self.de_novo_target_ids
+                if tid in self.tcr_partners_by_target
+            },
+            "profiles": dict(self.profiles),
+            "prior_profiles": dict(self.prior_profiles),
+            "prior_brief_targets": dict(self.prior_brief_targets),
+            "feedback_by_researcher": dict(self.feedback_by_researcher),
+            "stale_researcher_ids": list(self.stale_researcher_ids),
+            "fitted_models_path": fitted_models_path,
+            "holdout_report": self.holdout_report,
+            "rankings_by_researcher": dict(self.rankings_by_researcher),
+            "routing_meta_by_researcher": dict(self.routing_meta_by_researcher),
+            "agent_rationales_by_researcher": dict(self.agent_rationales_by_researcher),
+            "visual_suites_by_researcher": dict(self.visual_suites_by_researcher),
+            "briefs": list(self.briefs),
+            "rendered_bundles": dict(self.rendered_bundles),
+            "dispatch_receipts": list(self.dispatch_receipts),
+            "verification_report": self.verification_report,
+        }
+
+    def restore_from_checkpoint_dict(self, data: Mapping[str, Any]) -> None:
+        self._explicit_paths = {str(x) for x in (data.get("explicit_paths") or []) if x}
+        self.bound_slot_revisions = {
+            str(k): int(v)
+            for k, v in (data.get("bound_slot_revisions") or {}).items()
+            if isinstance(v, (int, float))
+        }
+        for attr in (
+            "author_histories_path",
+            "candidate_targets_path",
+            "paper_metadata_path",
+            "embeddings_path",
+            "tcr_rankings_path",
+            "checkpoint_path",
+        ):
+            raw_v = data.get(attr)
+            if raw_v and (attr not in self._explicit_paths or getattr(self, attr) is None):
+                setattr(self, attr, Path(str(raw_v)).expanduser().resolve())
+
+        if data.get("inspected") and self.candidate_targets_path and self.author_histories_path:
+            handle_inspect(self, {})
+
+        self.de_novo_target_ids = {str(t) for t in (data.get("de_novo_target_ids") or []) if t}
+        for tid, tmeta in (data.get("de_novo_targets") or {}).items():
+            if isinstance(tmeta, Mapping):
+                self.targets[str(tid)] = dict(tmeta)
+        for tid, tpartners in (data.get("de_novo_tcr_partners") or {}).items():
+            if isinstance(tpartners, list):
+                self.tcr_partners_by_target[str(tid)] = list(tpartners)
+
+        if isinstance(data.get("profiles"), Mapping):
+            self.profiles = {str(k): dict(v) for k, v in data["profiles"].items()}
+        if isinstance(data.get("prior_profiles"), Mapping):
+            self.prior_profiles = {str(k): dict(v) for k, v in data["prior_profiles"].items()}
+        if isinstance(data.get("prior_brief_targets"), Mapping):
+            self.prior_brief_targets = {
+                str(k): list(v) for k, v in data["prior_brief_targets"].items()
+            }
+        if isinstance(data.get("feedback_by_researcher"), Mapping):
+            self.feedback_by_researcher = {
+                str(k): list(v) for k, v in data["feedback_by_researcher"].items()
+            }
+        if isinstance(data.get("stale_researcher_ids"), list):
+            self.stale_researcher_ids = [str(x) for x in data["stale_researcher_ids"]]
+
+        pkl_str = data.get("fitted_models_path")
+        if pkl_str and Path(str(pkl_str)).is_file():
+            self.fitted_models = list(pickle.loads(Path(str(pkl_str)).read_bytes()))
+
+        if isinstance(data.get("holdout_report"), Mapping):
+            self.holdout_report = dict(data["holdout_report"])
+        if isinstance(data.get("rankings_by_researcher"), Mapping):
+            self.rankings_by_researcher = {
+                str(k): list(v) for k, v in data["rankings_by_researcher"].items()
+            }
+        if isinstance(data.get("routing_meta_by_researcher"), Mapping):
+            self.routing_meta_by_researcher = {
+                str(k): dict(v) for k, v in data["routing_meta_by_researcher"].items()
+            }
+        if isinstance(data.get("agent_rationales_by_researcher"), Mapping):
+            self.agent_rationales_by_researcher = {
+                str(k): dict(v) for k, v in data["agent_rationales_by_researcher"].items()
+            }
+        if isinstance(data.get("visual_suites_by_researcher"), Mapping):
+            self.visual_suites_by_researcher = {
+                str(k): dict(v) for k, v in data["visual_suites_by_researcher"].items()
+            }
+        if isinstance(data.get("briefs"), list):
+            self.briefs = [dict(x) for x in data["briefs"] if isinstance(x, Mapping)]
+        if isinstance(data.get("rendered_bundles"), Mapping):
+            self.rendered_bundles = {str(k): dict(v) for k, v in data["rendered_bundles"].items()}
+        if isinstance(data.get("dispatch_receipts"), list):
+            self.dispatch_receipts = [
+                dict(x) for x in data["dispatch_receipts"] if isinstance(x, Mapping)
+            ]
+        if isinstance(data.get("verification_report"), Mapping):
+            self.verification_report = dict(data["verification_report"])
+        refresh_if_shared_repo_updated(self)
 
 
 def _load_and_verify_embeddings(
@@ -342,53 +493,152 @@ def _resolve_paths_from_repo(
     if c_root is not None and c_root.is_dir():
         ingest_summary = ws.shared_repo.ingest_curator_delivery(
             curator_run_root=c_root,
-            author_histories_path=ws.author_histories_path,
-            candidate_targets_path=ws.candidate_targets_path,
-            paper_metadata_path=ws.paper_metadata_path,
+            author_histories_path=(
+                ws.author_histories_path if "author_histories_path" in ws._explicit_paths else None
+            ),
+            candidate_targets_path=(
+                ws.candidate_targets_path
+                if "candidate_targets_path" in ws._explicit_paths
+                else None
+            ),
+            paper_metadata_path=(
+                ws.paper_metadata_path if "paper_metadata_path" in ws._explicit_paths else None
+            ),
             producer="recommender",
         )
 
     interest_slot = ws.shared_repo.read_slot("researcher_pmhc_profiles")
+    interest_rev = int(interest_slot.get("revision") or 0)
     interest_data = (interest_slot.get("payload") or {}).get("data") or {}
-    if ws.author_histories_path is None and interest_data.get("author_histories_path"):
+    if interest_rev > 0:
+        prev_irev = ws.bound_slot_revisions.get("researcher_pmhc_profiles")
+        if prev_irev is not None and prev_irev != interest_rev:
+            ws.fitted_models.clear()
+            ws.holdout_report = None
+        ws.bound_slot_revisions["researcher_pmhc_profiles"] = interest_rev
+    if "author_histories_path" not in ws._explicit_paths and interest_data.get(
+        "author_histories_path"
+    ):
         ws.author_histories_path = Path(str(interest_data["author_histories_path"])).resolve()
-    if ws.candidate_targets_path is None and interest_data.get("candidate_targets_path"):
+    if "candidate_targets_path" not in ws._explicit_paths and interest_data.get(
+        "candidate_targets_path"
+    ):
         ws.candidate_targets_path = Path(str(interest_data["candidate_targets_path"])).resolve()
-    if ws.paper_metadata_path is None and interest_data.get("paper_metadata_path"):
+    if "paper_metadata_path" not in ws._explicit_paths and interest_data.get("paper_metadata_path"):
         ws.paper_metadata_path = Path(str(interest_data["paper_metadata_path"])).resolve()
 
     emb_slot = ws.shared_repo.read_slot("pmhc_embeddings_and_tcr_scores")
+    emb_rev = int(emb_slot.get("revision") or 0)
     emb_data = (emb_slot.get("payload") or {}).get("data") or {}
-    if ws.embeddings_path is None and emb_data.get("embeddings_path"):
+    if emb_rev > 0:
+        prev_erev = ws.bound_slot_revisions.get("pmhc_embeddings_and_tcr_scores")
+        if prev_erev is not None and prev_erev != emb_rev:
+            ws.fitted_models.clear()
+            ws.holdout_report = None
+        ws.bound_slot_revisions["pmhc_embeddings_and_tcr_scores"] = emb_rev
+    if "embeddings_path" not in ws._explicit_paths and emb_data.get("embeddings_path"):
         p_emb = Path(str(emb_data["embeddings_path"])).resolve()
         if p_emb.is_file():
             ws.embeddings_path = p_emb
-    if ws.tcr_rankings_path is None and emb_data.get("tcr_rankings_path"):
+    if "tcr_rankings_path" not in ws._explicit_paths and emb_data.get("tcr_rankings_path"):
         p_tcr = Path(str(emb_data["tcr_rankings_path"])).resolve()
         if p_tcr.is_file():
             ws.tcr_rankings_path = p_tcr
-    if ws.embeddings_path is None and emb_data.get("embeddings_or_scores_path"):
+    if "embeddings_path" not in ws._explicit_paths and emb_data.get("embeddings_or_scores_path"):
         cand_p = Path(str(emb_data["embeddings_or_scores_path"])).resolve()
         if cand_p.is_file() and cand_p.suffix.lower() in {".npz", ".json"}:
-            ws.embeddings_path = cand_p
+            if not emb_data.get("embeddings_path"):
+                ws.embeddings_path = cand_p
         elif (
-            cand_p.is_file() and cand_p.suffix.lower() == ".jsonl" and ws.tcr_rankings_path is None
+            cand_p.is_file()
+            and cand_p.suffix.lower() == ".jsonl"
+            and "tcr_rankings_path" not in ws._explicit_paths
+            and not emb_data.get("tcr_rankings_path")
         ):
             ws.tcr_rankings_path = cand_p
+
+    ckpt_slot = ws.shared_repo.read_slot("predictor_checkpoints")
+    ckpt_rev = int(ckpt_slot.get("revision") or 0)
+    ckpt_data = (ckpt_slot.get("payload") or {}).get("data") or {}
+    if ckpt_rev > 0:
+        ws.bound_slot_revisions["predictor_checkpoints"] = ckpt_rev
+        if "checkpoint_path" not in ws._explicit_paths:
+            valid_ckpts = [
+                Path(str(u)).expanduser().resolve()
+                for u in (ckpt_data.get("checkpoint_uris") or [])
+                if str(u).strip() and Path(str(u)).expanduser().is_file()
+            ]
+            if valid_ckpts:
+                ws.checkpoint_path = valid_ckpts[-1]
     return ingest_summary
+
+
+def refresh_if_shared_repo_updated(ws: RecommenderWorkspaceState) -> bool:
+    """Reload workspace inputs in place if upstream SharedWorkspace slots advanced."""
+    if ws.shared_repo is None or not ws.inspected:
+        return False
+    stale_slots = False
+    interest_rev = int(ws.shared_repo.read_slot("researcher_pmhc_profiles").get("revision") or 0)
+    if (
+        interest_rev > 0
+        and (
+            "author_histories_path" not in ws._explicit_paths
+            or "candidate_targets_path" not in ws._explicit_paths
+        )
+        and ws.bound_slot_revisions.get("researcher_pmhc_profiles", 0) != interest_rev
+    ):
+        stale_slots = True
+
+    emb_rev = int(ws.shared_repo.read_slot("pmhc_embeddings_and_tcr_scores").get("revision") or 0)
+    if (
+        emb_rev > 0
+        and (
+            "embeddings_path" not in ws._explicit_paths
+            or "tcr_rankings_path" not in ws._explicit_paths
+        )
+        and ws.bound_slot_revisions.get("pmhc_embeddings_and_tcr_scores", 0) != emb_rev
+    ):
+        stale_slots = True
+
+    ckpt_slot = ws.shared_repo.read_slot("predictor_checkpoints")
+    ckpt_rev = int(ckpt_slot.get("revision") or 0)
+    if (
+        ckpt_rev > 0
+        and "checkpoint_path" not in ws._explicit_paths
+        and ws.bound_slot_revisions.get("predictor_checkpoints", 0) != ckpt_rev
+    ):
+        ckpt_data = (ckpt_slot.get("payload") or {}).get("data") or {}
+        valid_ckpts = [
+            Path(str(u)).expanduser().resolve()
+            for u in (ckpt_data.get("checkpoint_uris") or [])
+            if str(u).strip() and Path(str(u)).expanduser().is_file()
+        ]
+        if valid_ckpts:
+            ws.checkpoint_path = valid_ckpts[-1]
+        ws.bound_slot_revisions["predictor_checkpoints"] = ckpt_rev
+
+    if stale_slots:
+        res = handle_inspect(ws, {})
+        return res.get("status") == "ok"
+    return False
 
 
 def handle_inspect(ws: RecommenderWorkspaceState, args: dict[str, Any]) -> dict[str, Any]:
     if args.get("author_histories_path"):
         ws.author_histories_path = Path(str(args["author_histories_path"])).expanduser().resolve()
+        ws._explicit_paths.add("author_histories_path")
     if args.get("candidate_targets_path"):
         ws.candidate_targets_path = Path(str(args["candidate_targets_path"])).expanduser().resolve()
+        ws._explicit_paths.add("candidate_targets_path")
     if args.get("paper_metadata_path"):
         ws.paper_metadata_path = Path(str(args["paper_metadata_path"])).expanduser().resolve()
+        ws._explicit_paths.add("paper_metadata_path")
     if args.get("embeddings_path"):
         ws.embeddings_path = Path(str(args["embeddings_path"])).expanduser().resolve()
+        ws._explicit_paths.add("embeddings_path")
     if args.get("tcr_rankings_path"):
         ws.tcr_rankings_path = Path(str(args["tcr_rankings_path"])).expanduser().resolve()
+        ws._explicit_paths.add("tcr_rankings_path")
     curator_override = (
         Path(str(args["curator_run_root"])).expanduser().resolve()
         if args.get("curator_run_root")
@@ -448,7 +698,7 @@ def handle_inspect(ws: RecommenderWorkspaceState, args: dict[str, Any]) -> dict[
         hist_block = row.get("history") if isinstance(row.get("history"), dict) else row
         raw_tids = list(hist_block.get("history_target_ids") or hist_block.get("target_ids") or [])
         valid_tids = tuple(str(t) for t in raw_tids if str(t) in ws.targets)
-        if not valid_tids:
+        if raw_tids and not valid_tids:
             continue
         pids = tuple(
             str(p) for p in (hist_block.get("paper_ids") or row.get("paper_ids") or []) if p

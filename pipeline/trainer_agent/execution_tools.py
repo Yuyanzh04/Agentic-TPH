@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,51 @@ from .dispatch import (
     write_dispatch_manifest,
 )
 from .state import TrainerWorkspaceState
+
+
+def _clean_optional_path_str(raw: Any) -> str:
+    if raw is None:
+        return ""
+    s = str(raw).strip()
+    if s.lower() in {"", "none", "null"}:
+        return ""
+    return s
+
+
+def _resolve_checkpoint_in_dir(directory: Path) -> Path | None:
+    if not directory.is_dir():
+        return None
+    non_last = sorted(p for p in directory.glob("*.pt") if p.is_file() and p.name != "last.pt")
+    if non_last:
+        return non_last[-1].resolve()
+    last_pt = directory / "last.pt"
+    if last_pt.is_file():
+        return last_pt.resolve()
+    return None
+
+
+def _resolve_run_checkpoint(
+    output_root: Path, parsed_result: Mapping[str, Any] | None
+) -> Path | None:
+    candidates: list[str] = []
+    if isinstance(parsed_result, Mapping):
+        best_raw = _clean_optional_path_str(parsed_result.get("best_checkpoint"))
+        if best_raw:
+            candidates.append(best_raw)
+        epochs = parsed_result.get("epochs")
+        if isinstance(epochs, list):
+            for ep in reversed(epochs):
+                if isinstance(ep, Mapping):
+                    ep_ckpt = _clean_optional_path_str(ep.get("checkpoint"))
+                    if ep_ckpt:
+                        candidates.append(ep_ckpt)
+    for raw_cand in candidates:
+        p = Path(raw_cand).expanduser()
+        probes = (p,) if p.is_absolute() else (output_root / p, p)
+        for probe in probes:
+            if probe.is_file():
+                return probe.resolve()
+    return _resolve_checkpoint_in_dir(output_root)
 
 
 def handle_dispatch_job(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict[str, Any]:
@@ -42,7 +88,7 @@ def handle_dispatch_job(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict
         params["output_root"] = str(ws.run_root / "runs" / f"train_{len(ws.dispatches) + 1:03d}")
     if (
         job_type == "native_eval"
-        and not params.get("checkpoint")
+        and not _clean_optional_path_str(params.get("checkpoint"))
         and (ws.latest_checkpoint_path or ws.default_checkpoint_path) is not None
     ):
         params["checkpoint"] = str(ws.latest_checkpoint_path or ws.default_checkpoint_path)
@@ -71,15 +117,13 @@ def handle_dispatch_job(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict
             )
             if execution_receipt["returncode"] == 0:
                 if job_type == "native_train" and params.get("output_root"):
-                    tr_json = (
-                        Path(str(params["output_root"])).expanduser().resolve()
-                        / "training_result.json"
-                    )
+                    out_dir = Path(str(params["output_root"])).expanduser().resolve()
+                    tr_json = out_dir / "training_result.json"
                     if tr_json.is_file():
                         parsed_result = json.loads(tr_json.read_text(encoding="utf-8"))
-                        best_ckpt = parsed_result.get("best_checkpoint")
-                        if best_ckpt and Path(str(best_ckpt)).is_file():
-                            ws.latest_checkpoint_path = Path(str(best_ckpt)).resolve()
+                    resolved_ckpt = _resolve_run_checkpoint(out_dir, parsed_result)
+                    if resolved_ckpt is not None:
+                        ws.latest_checkpoint_path = resolved_ckpt
                 elif job_type == "native_eval" and params.get("output_json"):
                     ev_json = Path(str(params["output_json"])).expanduser().resolve()
                     if ev_json.is_file():
@@ -138,15 +182,14 @@ def handle_extract_and_rank(ws: TrainerWorkspaceState, args: dict[str, Any]) -> 
             "message": "Supply a valid asset_root containing backbone manifest.json.",
         }
 
-    ckpt_raw = args.get("checkpoint")
+    ckpt_str = _clean_optional_path_str(args.get("checkpoint"))
     ckpt = (
-        Path(str(ckpt_raw)).expanduser().resolve()
-        if ckpt_raw
+        Path(ckpt_str).expanduser().resolve()
+        if ckpt_str
         else (ws.latest_checkpoint_path or ws.default_checkpoint_path)
     )
     if ckpt is not None and ckpt.is_dir():
-        pts = sorted(p for p in ckpt.glob("*.pt") if p.name != "last.pt")
-        ckpt = pts[-1] if pts else None
+        ckpt = _resolve_checkpoint_in_dir(ckpt)
 
     targets_p: Path | None = (
         Path(str(args["targets_path"])).expanduser().resolve() if args.get("targets_path") else None
@@ -212,20 +255,18 @@ def handle_extract_and_rank(ws: TrainerWorkspaceState, args: dict[str, Any]) -> 
 
 
 def _collect_verified_checkpoints(
-    ws: TrainerWorkspaceState, explicit_uris: list[str] | None = None
+    ws: TrainerWorkspaceState, explicit_uris: list[Any] | None = None
 ) -> tuple[list[str], list[str]]:
-    if explicit_uris:
-        valid = [
-            str(Path(u).expanduser().resolve())
-            for u in explicit_uris
-            if str(u).strip() and Path(str(u)).expanduser().is_file()
-        ]
-        missing = [
-            str(u)
-            for u in explicit_uris
-            if str(u).strip() and not Path(str(u)).expanduser().is_file()
-        ]
-        return list(dict.fromkeys(valid)), missing
+    if explicit_uris is not None:
+        cleaned = [s for s in (_clean_optional_path_str(u) for u in explicit_uris) if s]
+        if cleaned:
+            valid = [
+                str(Path(u).expanduser().resolve())
+                for u in cleaned
+                if Path(u).expanduser().is_file()
+            ]
+            missing = [u for u in cleaned if not Path(u).expanduser().is_file()]
+            return list(dict.fromkeys(valid)), missing
 
     found: list[str] = []
     for ckpt_cand in (ws.latest_checkpoint_path, ws.default_checkpoint_path):
@@ -234,8 +275,12 @@ def _collect_verified_checkpoints(
             if resolved.is_file():
                 found.append(str(resolved))
             elif resolved.is_dir():
-                for pt_file in sorted(p for p in resolved.glob("*.pt") if p.name != "last.pt"):
-                    found.append(str(pt_file.resolve()))
+                non_last = sorted(p for p in resolved.glob("*.pt") if p.name != "last.pt")
+                if non_last:
+                    for pt_file in non_last:
+                        found.append(str(pt_file.resolve()))
+                elif (resolved / "last.pt").is_file():
+                    found.append(str((resolved / "last.pt").resolve()))
     if not found and ws.shared_repo is not None:
         chose_reuse = any(
             (r.get("retrain_policy_decision") or {}).get("mode") in {"REUSE", "reuse"}
@@ -247,8 +292,9 @@ def _collect_verified_checkpoints(
                 "checkpoint_uris"
             ) or []
             for cand in prior_uris:
-                if cand and Path(str(cand)).expanduser().is_file():
-                    found.append(str(Path(str(cand)).expanduser().resolve()))
+                cand_str = _clean_optional_path_str(cand)
+                if cand_str and Path(cand_str).expanduser().is_file():
+                    found.append(str(Path(cand_str).expanduser().resolve()))
     return list(dict.fromkeys(found)), []
 
 
@@ -275,22 +321,26 @@ def handle_publish_repository(ws: TrainerWorkspaceState, args: dict[str, Any]) -
             ),
         }
 
-    explicit_emb = str(args.get("embeddings_or_scores_path") or args.get("embeddings_path") or "")
+    explicit_emb = _clean_optional_path_str(
+        args.get("embeddings_or_scores_path") or args.get("embeddings_path")
+    )
     if explicit_emb and not Path(explicit_emb).expanduser().is_file():
         return {
             "status": "missing_artifacts",
             "reason": f"Supplied embeddings_path does not exist on disk: {explicit_emb}",
         }
-    explicit_tcr = str(args.get("tcr_rankings_path") or "")
+    explicit_tcr = _clean_optional_path_str(args.get("tcr_rankings_path"))
     if explicit_tcr and not Path(explicit_tcr).expanduser().is_file():
         return {
             "status": "missing_artifacts",
             "reason": f"Supplied tcr_rankings_path does not exist on disk: {explicit_tcr}",
         }
 
-    emb_path = str(explicit_emb or ws.generated_embeddings_path or ws.default_embeddings_root or "")
-    tcr_path = str(
-        explicit_tcr or ws.generated_tcr_rankings_path or ws.default_tcr_rankings_path or ""
+    emb_path = _clean_optional_path_str(
+        explicit_emb or ws.generated_embeddings_path or ws.default_embeddings_root
+    )
+    tcr_path = _clean_optional_path_str(
+        explicit_tcr or ws.generated_tcr_rankings_path or ws.default_tcr_rankings_path
     )
     has_emb = bool(emb_path and Path(emb_path).expanduser().is_file())
     has_tcr = bool(tcr_path and Path(tcr_path).expanduser().is_file())
