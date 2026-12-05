@@ -37,7 +37,7 @@ class WorkflowConfig:
     seed_pairs_path: Path | None = None
     skip_curator: bool = False
     # Stage 2 & 3: Trainer & Recommender
-    experiment_root: Path | None = None
+    checkpoint_path: Path | None = None
     asset_root: Path | None = None
     author_histories_path: Path | None = None
     candidate_targets_path: Path | None = None
@@ -52,7 +52,7 @@ class WorkflowConfig:
     tool_plugins: tuple[str, ...] = ()
     trainer_goal: str = (
         "Inspect curated TCR-pMHC binding pairs in the shared workspace, plan or execute predictor updates, "
-        "audit generalization if evaluation files exist, publish checkpoint, layer-30 pMHC embeddings, "
+        "evaluate generalization on held-out splits when applicable, publish checkpoint, layer-30 pMHC embeddings, "
         "and ranked TCR clonotypes to the shared workspace, and submit the Trainer delivery."
     )
     recommender_goal: str = (
@@ -180,7 +180,7 @@ class AgenticWorkflow:
                     run_root=self.run_root / "trainer_run",
                     env_file=self.config.env_file,
                     release_root=self.config.release_root,
-                    experiment_root=self.config.experiment_root,
+                    checkpoint_path=self.config.checkpoint_path,
                     embeddings_root=self.config.embeddings_path,
                     tcr_rankings_path=self.config.tcr_rankings_path,
                     asset_root=self.config.asset_root,

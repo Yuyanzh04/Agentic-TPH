@@ -65,7 +65,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--skip-curator", action="store_true", help="Skip live Curator execution.")
     # Trainer & Recommender inputs
-    parser.add_argument("--experiment-root", type=Path, help="Optional evaluation directory.")
+    parser.add_argument(
+        "--checkpoint", type=Path, help="Optional pre-existing trained predictor checkpoint (.pt)."
+    )
     parser.add_argument("--asset-root", type=Path, help="Pretrained PLM backbone asset directory.")
     parser.add_argument(
         "--author-histories", type=Path, help="Optional researcher-pMHC histories JSON/JSONL."
@@ -121,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         "release_root": args.release_root,
         "seed_pairs_path": args.seed_pairs,
         "skip_curator": args.skip_curator,
-        "experiment_root": args.experiment_root,
+        "checkpoint_path": args.checkpoint,
         "asset_root": args.asset_root,
         "author_histories_path": args.author_histories,
         "candidate_targets_path": args.candidate_targets,

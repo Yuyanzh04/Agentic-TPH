@@ -6,7 +6,6 @@ from core_engine.trainer.policy import RetrainPolicy
 from pipeline.workspace.runtime import ToolDefinition
 
 from .dispatch import (
-    CANONICAL_PAN_COMPOSITIONS,
     CANONICAL_PAN_DOMAINS,
     SEQUENCE_LEVELS,
 )
@@ -20,7 +19,6 @@ from .execution_tools import (
 from .state import TrainerWorkspaceState, _open_csv
 from .workspace_tools import (
     handle_answer_trainer_query,
-    handle_benchmark_audit,
     handle_inspect_releases,
     handle_materialize_workspace,
     handle_verify_partition,
@@ -35,6 +33,7 @@ def build_trainer_tools(ws: TrainerWorkspaceState) -> list[ToolDefinition]:
             description="Inspect curated cross-species MHC pairs in SharedRepository or release_root, compute domain counts and delta vs prior checkpoint, and run the REUSE vs FULL retrain policy.",
             properties={
                 "release_root": {"type": "string"},
+                "dataset_path": {"type": "string"},
                 "prior_champion_records": {"type": "integer"},
                 "usable_checkpoint": {"type": "boolean"},
                 "explicit_train": {"type": "boolean"},
@@ -100,10 +99,6 @@ def build_trainer_tools(ws: TrainerWorkspaceState) -> list[ToolDefinition]:
                     "type": "array",
                     "items": {"type": "string", "enum": list(CANONICAL_PAN_DOMAINS)},
                 },
-                "compositions": {
-                    "type": "array",
-                    "items": {"type": "string", "enum": list(CANONICAL_PAN_COMPOSITIONS)},
-                },
                 "data_dir": {"type": "string"},
                 "test_csv": {"type": "string"},
                 "targets_path": {"type": "string"},
@@ -160,19 +155,6 @@ def build_trainer_tools(ws: TrainerWorkspaceState) -> list[ToolDefinition]:
             },
             required=(),
             handler=lambda args: handle_extract_and_rank(ws, args),
-        ),
-        ToolDefinition(
-            name="benchmark_unseen_and_transfer",
-            description="Aggregate multi-seed AUROC and MCC (mean +/- s.d.) across evaluation splits and MHC domains.",
-            properties={
-                "experiment_root": {"type": "string"},
-                "target_domain": {
-                    "type": "string",
-                    "enum": ["human_I", "human_II", "nonhuman_I", "nonhuman_II"],
-                },
-            },
-            required=(),
-            handler=lambda args: handle_benchmark_audit(ws, args),
         ),
         ToolDefinition(
             name="publish_trainer_repository_state",

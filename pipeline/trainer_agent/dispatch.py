@@ -1,42 +1,25 @@
 """Typed dispatcher mapping structured TrainerAgent requests onto the Agentic-TPH Trainer CLI.
 
-Validates model backbones, MHC domain compositions, and sequence-window contracts
+Validates model backbones, MHC domain scopes, and sequence-window contracts
 (`hla_max_len = 34`; `pep_max_len = 30` when class II domains are included, else `13`),
-renders deterministic argv vectors for `scripts/run_trainer_native.py` (`train` / `eval`),
+renders deterministic argv vectors for `scripts/run_trainer_native.py`,
 estimates GPU card-hour budgets, and executes subprocesses only when explicitly authorized.
 """
 
 from __future__ import annotations
 
-import json
-import math
+from collections.abc import Mapping, Sequence
 import os
-import statistics
+from pathlib import Path
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import Any
 
 from core_engine.trainer.catalog import MODEL_CATALOG
 from pipeline.workspace.store import atomic_write_json
 
-
 CANONICAL_PAN_DOMAINS = ("human_I", "human_II", "nonhuman_I", "nonhuman_II")
-CANONICAL_PAN_COMPOSITIONS = (
-    "human_I",
-    "human_II",
-    "nonhuman_I",
-    "nonhuman_II",
-    "human_I+human_II",
-    "human_I+nonhuman_I",
-    "human_I+nonhuman_II",
-    "human_II+nonhuman_I",
-    "human_II+nonhuman_II",
-    "nonhuman_I+nonhuman_II",
-    "human_I+human_II+nonhuman_I+nonhuman_II",
-)
 SEQUENCE_LEVELS = ("1", "2", "3", "4")
 
 
@@ -60,30 +43,14 @@ def _normalize_level(raw: Any) -> str:
     return norm
 
 
-def _resolve_involved_domains(params: Mapping[str, Any]) -> tuple[list[str], list[str]]:
-    raw_comps = params.get("compositions")
-    if raw_comps:
-        compositions = [str(c).strip() for c in raw_comps if str(c).strip()]
-    elif params.get("domains"):
+def _resolve_involved_domains(params: Mapping[str, Any]) -> list[str]:
+    if params.get("domains"):
         doms = [str(d).strip() for d in params["domains"] if str(d).strip()]
         invalid_d = [d for d in doms if d not in CANONICAL_PAN_DOMAINS]
         if invalid_d:
             raise ValueError(f"invalid MHC domains {invalid_d}; allowed={CANONICAL_PAN_DOMAINS}")
-        compositions = ["+".join(doms)] if "+".join(doms) in CANONICAL_PAN_COMPOSITIONS else doms
-    else:
-        compositions = ["human_I+human_II+nonhuman_I+nonhuman_II"]
-
-    invalid_comp = [
-        c
-        for c in compositions
-        if c not in CANONICAL_PAN_COMPOSITIONS and c not in CANONICAL_PAN_DOMAINS
-    ]
-    if invalid_comp:
-        raise ValueError(
-            f"invalid MHC domain compositions {invalid_comp}; allowed={CANONICAL_PAN_COMPOSITIONS}"
-        )
-    involved = sorted({d for comp in compositions for d in comp.split("+")})
-    return compositions, involved
+        return sorted(set(doms))
+    return list(CANONICAL_PAN_DOMAINS)
 
 
 def build_trainer_job_argv(
@@ -103,7 +70,7 @@ def build_trainer_job_argv(
         raise ValueError(f"unsupported precision: {precision!r}")
 
     level = _normalize_level(params.get("level"))
-    compositions, involved_domains = _resolve_involved_domains(params)
+    involved_domains = _resolve_involved_domains(params)
     pep_window = int(params.get("pep_max_len") or peptide_window_for_domains(involved_domains))
     script = root / "scripts" / "run_trainer_native.py"
 
@@ -120,7 +87,7 @@ def build_trainer_job_argv(
         meta = {
             "job_type": job_type,
             "supported_models": sorted(MODEL_CATALOG),
-            "canonical_compositions": list(CANONICAL_PAN_COMPOSITIONS),
+            "supported_domains": list(CANONICAL_PAN_DOMAINS),
             "hla_max_len": 34,
             "estimated_gpu_hours": 0.0,
         }
@@ -229,7 +196,6 @@ def build_trainer_job_argv(
             "script": str(script.relative_to(root)),
             "model_id": model_id,
             "level": level,
-            "compositions": compositions,
             "involved_domains": involved_domains,
             "effective_peptide_window": pep_window,
             "hla_max_len": 34,
@@ -419,128 +385,6 @@ def execute_validated_argv(
         "elapsed_seconds": elapsed,
         "stdout_tail": (completed.stdout or "")[-4000:],
         "stderr_tail": (completed.stderr or "")[-4000:],
-    }
-
-
-def _mean_sd(values: Sequence[float]) -> dict[str, Any]:
-    clean = [float(v) for v in values if v is not None and not math.isnan(float(v))]
-    if not clean:
-        return {"mean": None, "sd": None, "n_seeds": 0}
-    mean_val = statistics.fmean(clean)
-    sd_val = statistics.stdev(clean) if len(clean) >= 2 else 0.0
-    return {"mean": round(mean_val, 4), "sd": round(sd_val, 4), "n_seeds": len(clean)}
-
-
-def aggregate_experiment_evaluations(experiment_root: Path) -> dict[str, Any]:
-    """Scan evaluation.json files under a Trainer output root and summarize metrics."""
-    eval_files = sorted(experiment_root.rglob("evaluation.json"))
-    if not eval_files:
-        return {
-            "status": "empty",
-            "experiment_root": str(experiment_root),
-            "evaluation_file_count": 0,
-        }
-
-    grouped_auroc: dict[tuple[str, str, str], list[float]] = {}
-    grouped_mcc: dict[tuple[str, str, str], list[float]] = {}
-    checkpoints: list[str] = []
-    seeds_seen: set[int] = set()
-    models_seen: set[str] = set()
-
-    for ev_path in eval_files:
-        try:
-            payload = json.loads(ev_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(payload, dict):
-            continue
-        combo = str(
-            payload.get("combination")
-            or payload.get("corpus")
-            or payload.get("cell")
-            or ev_path.parent.name
-        )
-        if payload.get("seed") is not None:
-            seeds_seen.add(int(payload["seed"]))
-        if payload.get("model_id"):
-            models_seen.add(str(payload["model_id"]))
-        if payload.get("checkpoint"):
-            checkpoints.append(str(payload["checkpoint"]))
-
-        metrics = payload.get("metrics")
-        if isinstance(metrics, Mapping):
-            for domain_or_cohort, split_map in metrics.items():
-                if not isinstance(split_map, Mapping):
-                    continue
-                for split_label, detail in split_map.items():
-                    if not isinstance(detail, Mapping):
-                        continue
-                    splits_inner = detail.get("splits")
-                    if isinstance(splits_inner, Mapping) and splits_inner:
-                        first_split = next(iter(splits_inner.values()))
-                        rounds = (
-                            first_split.get("rounds") if isinstance(first_split, Mapping) else None
-                        )
-                        if isinstance(rounds, list) and rounds and isinstance(rounds[0], Mapping):
-                            r0 = rounds[0]
-                            if r0.get("roc_auc") is not None:
-                                grouped_auroc.setdefault(
-                                    (combo, str(domain_or_cohort), str(split_label)), []
-                                ).append(float(r0["roc_auc"]))
-                            if r0.get("mcc") is not None:
-                                grouped_mcc.setdefault(
-                                    (combo, str(domain_or_cohort), str(split_label)), []
-                                ).append(float(r0["mcc"]))
-
-    summary_rows: list[dict[str, Any]] = []
-    single_domain_baseline: dict[tuple[str, str], float] = {}
-    for (combo, dom, split_label), vals in sorted(grouped_auroc.items()):
-        stat = _mean_sd(vals)
-        if combo == dom and stat["mean"] is not None:
-            single_domain_baseline[(dom, split_label)] = float(stat["mean"])
-        summary_rows.append(
-            {
-                "composition": combo,
-                "target_domain": dom,
-                "split": split_label,
-                "auroc": stat,
-                "mcc": _mean_sd(grouped_mcc.get((combo, dom, split_label), [])),
-            }
-        )
-
-    for row in summary_rows:
-        base = single_domain_baseline.get((row["target_domain"], row["split"]))
-        mean_val = row["auroc"]["mean"]
-        if base is not None and mean_val is not None:
-            row["delta_auroc_vs_single_domain"] = round(float(mean_val) - base, 4)
-
-    best_by_domain_split: dict[str, dict[str, Any]] = {}
-    for row in summary_rows:
-        mean_val = row["auroc"]["mean"]
-        if mean_val is None:
-            continue
-        key = f"{row['target_domain']}::{row['split']}"
-        prev = best_by_domain_split.get(key)
-        if prev is None or float(mean_val) > float(prev["mean_auroc"]):
-            best_by_domain_split[key] = {
-                "best_composition": row["composition"],
-                "mean_auroc": mean_val,
-                "sd_auroc": row["auroc"]["sd"],
-                "n_seeds": row["auroc"]["n_seeds"],
-                "delta_vs_single_domain": row.get("delta_auroc_vs_single_domain"),
-            }
-
-    return {
-        "status": "ok",
-        "experiment_root": str(experiment_root),
-        "evaluation_file_count": len(eval_files),
-        "models_seen": sorted(models_seen),
-        "seeds_seen": sorted(seeds_seen),
-        "checkpoint_count": len(set(checkpoints)),
-        "sample_checkpoints": sorted(set(checkpoints))[:6],
-        "best_by_domain_and_split": best_by_domain_split,
-        "summary_row_count": len(summary_rows),
-        "summary_rows": summary_rows[:60],
     }
 
 

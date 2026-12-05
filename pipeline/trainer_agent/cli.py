@@ -46,9 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Default curated release directory (e.g., ./data/release).",
     )
     parser.add_argument(
-        "--experiment-root",
+        "--checkpoint",
         type=Path,
-        help="Optional existing Trainer experiment root for benchmark auditing.",
+        help="Optional pre-existing trained checkpoint (.pt or run directory).",
     )
     parser.add_argument(
         "--embeddings-root",
@@ -93,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
             run_root=args.run_root,
             env_file=args.env_file,
             release_root=args.release_root,
-            experiment_root=args.experiment_root,
+            checkpoint_path=args.checkpoint,
             embeddings_root=args.embeddings_root,
             tcr_rankings_path=args.tcr_rankings,
             asset_root=args.asset_root,

@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from core_engine.trainer.data.balanced_pairing import materialize_training_workspace
-from core_engine.trainer.data.increment_workspaces import CapabilityCaps, apply_capability_filter
+from core_engine.trainer.input_settings import CapabilityCaps, apply_capability_filter
 from core_engine.trainer.native import representations as rep_mod
 from pipeline.trainer_agent.execution_tools import handle_publish_repository, handle_submit
 from pipeline.trainer_agent.state import TrainerWorkspaceState
@@ -197,8 +197,8 @@ def test_trainer_publish_and_submit_require_verified_checkpoints_and_successful_
     ws.inspected_releases.append(
         {"release_root": str(tmp_path), "retrain_policy_decision": {"mode": "TRAIN"}}
     )
-    # Audit pointing to a non-existent checkpoint URI must NOT satisfy checkpoint verification
-    ws.benchmark_audits.append({"sample_checkpoints": [str(tmp_path / "missing_ckpt.pt")]})
+    # Pointing default_checkpoint_path to a non-existent checkpoint file must NOT satisfy verification
+    ws.default_checkpoint_path = tmp_path / "missing_ckpt.pt"
 
     pub_res = handle_publish_repository(ws, {})
     assert pub_res["status"] == "missing_checkpoints"
@@ -210,7 +210,7 @@ def test_trainer_publish_and_submit_require_verified_checkpoints_and_successful_
     # Even if an older checkpoint exists on disk, a failed execute dispatch blocks submit
     real_ckpt = tmp_path / "real_ckpt.pt"
     real_ckpt.write_bytes(b"PT")
-    ws.benchmark_audits.append({"sample_checkpoints": [str(real_ckpt)]})
+    ws.default_checkpoint_path = real_ckpt
     ws.dispatches.append(
         {
             "dispatch_mode": "execute",

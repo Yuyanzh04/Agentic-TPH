@@ -323,34 +323,6 @@ def build_parser(
         rank_parser.add_argument("--output-jsonl", type=Path, required=True)
         rank_parser.set_defaults(handler=handlers["rank-tcrs"])
 
-    if "summarize-seeds" in handlers:
-        sum_parser = sub.add_parser("summarize-seeds")
-        sum_parser.add_argument(
-            "--eval-jsons",
-            type=Path,
-            nargs="+",
-            required=True,
-            help="Evaluation JSON files produced across independent random seeds",
-        )
-        sum_parser.add_argument(
-            "--output-json",
-            type=Path,
-            default=None,
-            help="Optional output path for the aggregated mean/std summary JSON",
-        )
-        sum_parser.set_defaults(handler=handlers["summarize-seeds"])
-
-    if "compare" in handlers:
-        compare_parser = sub.add_parser("compare")
-        shared(compare_parser)
-        training(compare_parser)
-        compare_parser.add_argument("--output-dir", type=Path, required=True)
-        compare_parser.add_argument("--hitph-root", type=Path, required=True)
-        compare_parser.add_argument("--cache-root", type=Path)
-        compare_parser.add_argument("--timeout-seconds", type=int, default=7200)
-        compare_parser.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE)
-        compare_parser.add_argument("--native-only", action="store_true")
-        compare_parser.set_defaults(handler=handlers["compare"])
     return parser
 
 

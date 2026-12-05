@@ -93,7 +93,7 @@ def test_trainer_job_argv_enforces_native_contracts(tmp_path: Path) -> None:
     argv_ii, meta_ii = build_trainer_job_argv(
         job_type="native_train",
         params={
-            "compositions": ["human_II+nonhuman_II"],
+            "domains": ["human_II", "nonhuman_II"],
             "level": "III",
             "model_id": "esm2-150M",
             "data_dir": str(tmp_path / "ws"),
@@ -109,7 +109,7 @@ def test_trainer_job_argv_enforces_native_contracts(tmp_path: Path) -> None:
 
     _, meta_i = build_trainer_job_argv(
         job_type="native_train",
-        params={"compositions": ["human_I+nonhuman_I"], "level": "3"},
+        params={"domains": ["human_I", "nonhuman_I"], "level": "3"},
         dispatch_mode="validate_and_plan",
     )
     assert meta_i["effective_peptide_window"] == 13
@@ -134,6 +134,15 @@ def test_trainer_job_argv_enforces_native_contracts(tmp_path: Path) -> None:
         "run_trainer_esm2",
         "reproduce_fig5",
         "benchmark_eval",
+        "increment_workspaces",
+        "fixed_splits",
+        "CANONICAL_PAN_COMPOSITIONS",
+        "benchmark_unseen_and_transfer",
+        "aggregate_experiment_evaluations",
+        "TPH_HiTPHplus",
+        "TPH_human_hla_",
+        "TPH_mouse_mhc_",
+        "TPH_other_mhc_",
     )
     for pkg in ("trainer_agent", "recommender_agent", "workspace"):
         for py_file in sorted((REPO_ROOT / "pipeline" / pkg).rglob("*.py")):
@@ -193,39 +202,21 @@ def test_end_to_end_three_agent_workflow_and_gate_checks(tmp_path: Path) -> None
     (release_dir / "counts.json").write_text(
         json.dumps(
             {
-                "counts": {
-                    "TPH_human_hla_i": {"I": 300, "II": 300, "III": 150, "IV": 90},
-                    "TPH_human_hla_ii": {"I": 40, "II": 40, "III": 25, "IV": 12},
-                    "TPH_mouse_mhc_i": {"I": 30, "II": 30, "III": 20, "IV": 10},
-                    "TPH_mouse_mhc_ii": {"I": 20, "II": 20, "III": 15, "IV": 4},
+                "domain_counts": {
+                    "human_I": {"III": 150, "IV": 90},
+                    "human_II": {"III": 25, "IV": 12},
+                    "nonhuman_I": {"III": 20, "IV": 10},
+                    "nonhuman_II": {"III": 15, "IV": 4},
                 }
             }
         ),
         encoding="utf-8",
     )
 
-    exp_dir = tmp_path / "exp_runs" / "cell_1"
-    exp_dir.mkdir(parents=True)
-    (exp_dir / "ckpt.pt").write_bytes(b"PT_CHECKPOINT_STUB")
-    (exp_dir / "evaluation.json").write_text(
-        json.dumps(
-            {
-                "cell": "pan-levelIII-human_II__nonhuman_II-seed1559874338",
-                "seed": 1559874338,
-                "combination": "human_II+nonhuman_II",
-                "model_id": "esm2-150M",
-                "checkpoint": str(exp_dir / "ckpt.pt"),
-                "metrics": {
-                    "nonhuman_II": {
-                        "unseen_clustered": {
-                            "splits": {"test": {"rounds": [{"roc_auc": 0.8464, "mcc": 0.35}]}}
-                        }
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    ckpt_dir = tmp_path / "trained_model"
+    ckpt_dir.mkdir(parents=True)
+    ckpt_pt = ckpt_dir / "ckpt.pt"
+    ckpt_pt.write_bytes(b"PT_CHECKPOINT_STUB")
 
     # Create candidate pMHC catalog and longitudinal researcher histories
     pseudo_34 = "YFAMYGEKVAHTHVDTLYVRYHYYTWAVLAYTWY"
@@ -333,7 +324,7 @@ def test_end_to_end_three_agent_workflow_and_gate_checks(tmp_path: Path) -> None
     # Scripted sequence tests gate rejection first (submit before sync), then full completion!
     trainer_calls = [
         ("inspect_sequential_releases", {"prior_champion_records": 50, "usable_checkpoint": True}),
-        ("benchmark_unseen_and_transfer", {}),
+        ("compare_trainer_runs", {}),
         (
             "dispatch_trainer_job",
             {
@@ -375,7 +366,7 @@ def test_end_to_end_three_agent_workflow_and_gate_checks(tmp_path: Path) -> None
         WorkflowConfig(
             run_root=tmp_path / "loop_out",
             release_root=release_dir,
-            experiment_root=exp_dir.parent,
+            checkpoint_path=ckpt_pt,
             author_histories_path=authors_path,
             candidate_targets_path=targets_path,
             embeddings_path=embeddings_path,

@@ -20,7 +20,7 @@ def _open_csv(path: Path):
 class TrainerWorkspaceState:
     run_root: Path
     default_release_root: Path | None = None
-    default_experiment_root: Path | None = None
+    default_checkpoint_path: Path | None = None
     default_embeddings_root: Path | None = None
     default_tcr_rankings_path: Path | None = None
     default_asset_root: Path | None = None
@@ -30,7 +30,6 @@ class TrainerWorkspaceState:
     materialized_workspaces: list[dict[str, Any]] = field(default_factory=list)
     partition_checks: list[dict[str, Any]] = field(default_factory=list)
     dispatches: list[dict[str, Any]] = field(default_factory=list)
-    benchmark_audits: list[dict[str, Any]] = field(default_factory=list)
     generated_embeddings_path: Path | None = None
     generated_tcr_rankings_path: Path | None = None
     latest_checkpoint_path: Path | None = None
@@ -38,12 +37,13 @@ class TrainerWorkspaceState:
     repository_synced: bool = False
 
     def snapshot(self) -> dict[str, Any]:
+        ckpt = self.latest_checkpoint_path or self.default_checkpoint_path
         return {
             "inspected_release_count": len(self.inspected_releases),
             "materialized_workspace_count": len(self.materialized_workspaces),
             "partition_check_count": len(self.partition_checks),
             "dispatch_count": len(self.dispatches),
-            "benchmark_audit_count": len(self.benchmark_audits),
+            "latest_checkpoint_path": str(ckpt) if ckpt else None,
             "generated_embeddings_path": str(self.generated_embeddings_path)
             if self.generated_embeddings_path
             else None,

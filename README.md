@@ -31,7 +31,7 @@ pytest -q
 
 ## Quick Start (Functional Walkthrough with Included `examples/` Fixtures)
 
-The `examples/` directory includes a real CC BY 4.0 open-access viral immunology study (`PMC10009332.xml` & `articles.jsonl`: Clark et al., *Frontiers in Immunology* 2023, `DOI: 10.3389/fimmu.2022.1011935`, containing inline tetramer-sorted paired $\alpha\beta$ TCR tables across `HLA-A*02:01` influenza M1 and EBV epitopes; attribution in [examples/ATTRIBUTION.md](examples/ATTRIBUTION.md)) alongside multi-domain demonstration fixtures (`curated_pairs_demo.jsonl`, `eval_pairs_demo.csv`). To reproduce the manuscript's `TPH26` benchmarks, unseen-peptide splits, and pretrained checkpoints, see **[Manuscript Reproducibility & Data/Checkpoint Guide](docs/reproducibility.md)**.
+The `examples/` directory includes a real CC BY 4.0 open-access viral immunology study (`PMC10009332.xml` & `articles.jsonl`: Clark et al., *Frontiers in Immunology* 2023, `DOI: 10.3389/fimmu.2022.1011935`, containing inline tetramer-sorted paired $\alpha\beta$ TCR tables across `HLA-A*02:01` influenza M1 and EBV epitopes; attribution in [examples/ATTRIBUTION.md](examples/ATTRIBUTION.md)) alongside multi-domain demonstration fixtures (`curated_pairs_demo.jsonl`, `eval_pairs_demo.csv`). For full data/checkpoint contracts and external archive access, see **[Functional Verification & Data/Checkpoint Guide](docs/reproducibility.md)**.
 
 ### 1. Curator Agent: Preflight Check & Local Article/Table Parsing
 
@@ -136,11 +136,11 @@ python -m pipeline.workspace \
   --env-file .env
 ```
 
-## Reproducing Manuscript Results
+## Data Contracts & External Archive Availability
 
 See **[docs/reproducibility.md](docs/reproducibility.md)** for:
-- Access to the curated **TPH26** dataset release (`Levels I`–`IV` across human HLA class I/II and non-human MHC class I/II), longitudinal snapshots (`Hi-TPH`, `TPH25`, `TPH26`), unseen-peptide ($d = 1, 2, \ge 3$) and external (`IMMREP23`, `IMMREP25`) splits, chronological researcher–pMHC holdout benchmarks, and fine-tuned `ESM2-150M` checkpoints + `resolved_config.json`.
-- Exact directory layouts, CSV column contracts, and multi-seed evaluation commands corresponding to Figures 2–5 and Extended Data Figures 1–5.
+- Exact CSV/JSONL/checkpoint schemas across **Curator**, **Trainer**, **Recommender**, and **SharedWorkspace**.
+- End-to-end verification commands using the shipped `examples/` fixtures, plus availability information for curated dataset releases and fine-tuned `ESM2-150M` checkpoints.
 
 ## Document Acquisition, Copyright & Publisher Terms
 

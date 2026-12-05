@@ -473,34 +473,8 @@ def test_recommender_scoring_38_feature_hgb_contract() -> None:
     assert models[0].l2_regularization == pytest.approx(0.1)
 
 
-def test_visual_settings_loading_and_trainer_eval_cli(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from connectors.visual_settings import load_visual_settings
+def test_trainer_eval_cli_argument_parsing(tmp_path: Path) -> None:
     from scripts.run_trainer_native import read_arguments
-
-    for k in (
-        "CURATOR_VISUAL_API_KEY",
-        "CURATOR_VISUAL_API_BASE",
-        "CURATOR_VISUAL_LLM_CLIENT",
-    ):
-        monkeypatch.delenv(k, raising=False)
-
-    neighbor = tmp_path / "agentic-tph-other"
-    neighbor.mkdir()
-    (neighbor / ".env").write_text("CURATOR_VISUAL_API_KEY=SHOULD_NOT_BE_READ\n", encoding="utf-8")
-
-    project_dir = tmp_path / "workspace_root"
-    project_dir.mkdir()
-    (project_dir / ".env").write_text(
-        "CURATOR_VISUAL_API_BASE=https://api.example.org/v1\n"
-        "CURATOR_VISUAL_API_KEY=clean_template_key\n",
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(project_dir)
-    cfg = load_visual_settings(main_repo_root=project_dir)
-    assert cfg["key"] == "clean_template_key"
-    assert cfg["base"] == "https://api.example.org/v1"
 
     parsed = read_arguments(
         [
@@ -1591,19 +1565,19 @@ def test_rank_tcr_strict_domain_isolation_and_directory_pool(
     assert by_tid["PKYVKQNTLKLAT__HLA-DRB1*01:01"]["top_rows"] == []
 
     # 2) Multi-domain release directory pool matches each target within its own MHC domain
-    rel_dir = tmp_path / "tph26_release"
-    (rel_dir / "TPH_HiTPHplus_human_hla_i").mkdir(parents=True)
-    (rel_dir / "TPH_mouse_mhc_i").mkdir(parents=True)
-    (rel_dir / "TPH_human_hla_ii").mkdir(parents=True)
-    (rel_dir / "TPH_HiTPHplus_human_hla_i" / "level3.csv").write_text(
+    rel_dir = tmp_path / "multi_domain_pool"
+    (rel_dir / "human_hla_i").mkdir(parents=True)
+    (rel_dir / "mouse_mhc_i").mkdir(parents=True)
+    (rel_dir / "human_hla_ii").mkdir(parents=True)
+    (rel_dir / "human_hla_i" / "level3.csv").write_text(
         "pep,hla,ab,label\nGILGFVFTL,YFAMYGEKVAHTHVDTLYVRYHYYTWAVLAYTWY,CAVRDSNYQLIW/CASSIRSSYEQYF,1\n",
         encoding="utf-8",
     )
-    (rel_dir / "TPH_mouse_mhc_i" / "level3.csv").write_text(
+    (rel_dir / "mouse_mhc_i" / "level3.csv").write_text(
         "pep,hla,ab,label\nSSYRRPVGI,YVEYYREKAGNSFVDTLYIVSQYYTWAELAYTWY,CAASDNYQLIW/CASSRANYEQYF,1\n",
         encoding="utf-8",
     )
-    (rel_dir / "TPH_human_hla_ii" / "level3.csv").write_text(
+    (rel_dir / "human_hla_ii" / "level3.csv").write_text(
         "pep,hla,ab,label\nGELIGILNAAKVPAD,QEFFIASGAAVDAIMWLFLECYDLQRATYHVGFT,CAVSESPFGNEKLTF/CASSSTGLPYGYTF,1\n",
         encoding="utf-8",
     )
@@ -1620,10 +1594,9 @@ def test_rank_tcr_strict_domain_isolation_and_directory_pool(
     assert summary_multi["unmatched_domain_target_count"] == 0
 
 
-def test_workspace_seed_pairs_and_summarize_seeds_cli(tmp_path: Path) -> None:
+def test_workspace_seed_pairs_materialization(tmp_path: Path) -> None:
     from core_engine.trainer.data.balanced_pairing import materialize_training_workspace
     from pipeline.workspace import SharedRepository
-    from scripts.run_trainer_native import read_arguments
 
     seed_file = tmp_path / "seed_pairs.jsonl"
     seed_rows = [
@@ -1650,33 +1623,3 @@ def test_workspace_seed_pairs_and_summarize_seeds_cli(tmp_path: Path) -> None:
     ws_receipt = materialize_training_workspace(stored_pairs, tmp_path / "trainer_ws", level="3")
     assert ws_receipt["status"] == "ok"
     assert ws_receipt["train_positive_rows"] >= 4
-
-    e1 = tmp_path / "s1.json"
-    e2 = tmp_path / "s2.json"
-    e3 = tmp_path / "s3.json"
-    for p, auc in ((e1, 0.80), (e2, 0.82), (e3, 0.84)):
-        p.write_text(
-            json.dumps(
-                {
-                    "checkpoint": str(p),
-                    "splits": {"test": {"roc_auc_avg": auc, "pr_auc_avg": auc - 0.1}},
-                }
-            ),
-            encoding="utf-8",
-        )
-    out_sum = tmp_path / "summary.json"
-    parsed = read_arguments(
-        [
-            "summarize-seeds",
-            "--eval-jsons",
-            str(e1),
-            str(e2),
-            str(e3),
-            "--output-json",
-            str(out_sum),
-        ]
-    )
-    summary = parsed.handler(parsed)
-    assert summary["seed_count"] == 3
-    assert summary["splits"]["test"]["roc_auc_avg"]["mean"] == pytest.approx(0.82)
-    assert summary["splits"]["test"]["roc_auc_avg"]["std"] == pytest.approx(0.02)

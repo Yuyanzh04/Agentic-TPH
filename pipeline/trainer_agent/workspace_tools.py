@@ -1,8 +1,7 @@
-"""Release inspection, workspace materialization, split verification, and benchmark audit tools."""
+"""Dataset inspection, workspace materialization, split verification, and query response tools."""
 
 from __future__ import annotations
 
-from collections import Counter
 import csv
 import json
 from pathlib import Path
@@ -18,16 +17,121 @@ from core_engine.trainer.data.balanced_pairing import (
 from core_engine.trainer.policy import RetrainContext, RetrainPolicy
 from pipeline.workspace.store import atomic_write_json
 
-from .dispatch import (
-    aggregate_experiment_evaluations,
-)
 from .state import TrainerWorkspaceState, _open_csv
+
+
+def _accumulate_pair_row_domains(
+    row: dict[str, Any],
+    domain_level3: dict[str, int],
+    domain_level4: dict[str, int],
+) -> None:
+    vals = row.get("values") if isinstance(row.get("values"), dict) else row
+    lbl = vals.get("label") if "label" in vals else row.get("label")
+    if lbl not in (None, 1, "1", True):
+        return
+    allele = str(
+        vals.get("mhc.allele")
+        or row.get("mhc_allele")
+        or row.get("hla.allele")
+        or row.get("hla_allele")
+        or ""
+    )
+    dom = infer_mhc_domain(
+        allele,
+        str(vals.get("mhc.class") or row.get("mhc_class") or ""),
+        str(vals.get("mhc.species") or row.get("mhc_species") or ""),
+    )
+    if dom not in domain_level3:
+        return
+    domain_level3[dom] += 1
+    va = str(
+        vals.get("alpha.vseq.reconstructed")
+        or row.get("alpha.vseq.reconstructed")
+        or row.get("vseq_alpha")
+        or row.get("full_alpha")
+        or ""
+    ).strip()
+    vb = str(
+        vals.get("beta.vseq.reconstructed")
+        or row.get("beta.vseq.reconstructed")
+        or row.get("vseq_beta")
+        or row.get("full_beta")
+        or ""
+    ).strip()
+    ab = str(vals.get("ab") or row.get("ab") or "").strip()
+    if (len(va) >= 70 and len(vb) >= 70) or (
+        "/" in ab and all(len(part) >= 70 for part in ab.split("/", 1))
+    ):
+        domain_level4[dom] += 1
+
+
+def _scan_release_path(
+    rel_path: Path,
+    domain_level3: dict[str, int],
+    domain_level4: dict[str, int],
+) -> dict[str, Any]:
+    counts_path = rel_path / "counts.json" if rel_path.is_dir() else None
+    if counts_path is not None and counts_path.is_file():
+        raw = json.loads(counts_path.read_text(encoding="utf-8"))
+        dom_block = raw.get("domain_counts") or raw.get("counts") or raw
+        if isinstance(dom_block, dict) and any(k in domain_level3 for k in dom_block):
+            for dom in domain_level3:
+                entry = dom_block.get(dom)
+                if isinstance(entry, dict):
+                    domain_level3[dom] += int(
+                        entry.get("III") or entry.get("3") or entry.get("level3") or 0
+                    )
+                    domain_level4[dom] += int(
+                        entry.get("IV") or entry.get("4") or entry.get("level4") or 0
+                    )
+                elif isinstance(entry, (int, float)):
+                    domain_level3[dom] += int(entry)
+            return dict(dom_block)
+
+    files: list[Path] = []
+    if rel_path.is_file():
+        files = [rel_path]
+    elif rel_path.is_dir():
+        files = sorted(
+            p
+            for p in rel_path.rglob("*")
+            if p.is_file()
+            and p.suffix.lower() in {".csv", ".jsonl", ".json"}
+            and p.name not in {"counts.json", "release.json", "references.json", "manifest.json"}
+        )
+
+    scanned_files: dict[str, int] = {}
+    for fpath in files[:32]:
+        rows: list[dict[str, Any]] = []
+        try:
+            if fpath.suffix.lower() == ".jsonl":
+                rows = [
+                    json.loads(line)
+                    for line in fpath.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+            elif fpath.suffix.lower() == ".json":
+                loaded = json.loads(fpath.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    rows = [r for r in loaded if isinstance(r, dict)]
+                elif isinstance(loaded, dict) and isinstance(loaded.get("records"), list):
+                    rows = [r for r in loaded["records"] if isinstance(r, dict)]
+            else:
+                with _open_csv(fpath) as handle:
+                    rows = [dict(r) for r in csv.DictReader(handle)]
+        except (OSError, ValueError, csv.Error):
+            continue
+        if rows:
+            scanned_files[fpath.name] = len(rows)
+            for row in rows:
+                _accumulate_pair_row_domains(row, domain_level3, domain_level4)
+    return scanned_files
 
 
 def handle_inspect_releases(
     ws: TrainerWorkspaceState, policy: RetrainPolicy, args: dict[str, Any]
 ) -> dict[str, Any]:
-    raw_path = args.get("release_root")
+    raw_path = args.get("release_root") or args.get("dataset_path")
     rel_path: Path | None = None
     repo_pairs: list[dict[str, Any]] = []
     prior_ckpt_pairs = 0
@@ -56,47 +160,16 @@ def handle_inspect_releases(
             "supported_models": sorted(MODEL_CATALOG),
         }
 
-    profile_counts: dict[str, Any] = {}
+    source_summary: dict[str, Any] = {}
     domain_level3 = {"human_I": 0, "human_II": 0, "nonhuman_I": 0, "nonhuman_II": 0}
     domain_level4 = {"human_I": 0, "human_II": 0, "nonhuman_I": 0, "nonhuman_II": 0}
 
     if rel_path is not None and rel_path.exists():
-        counts_path = rel_path / "counts.json"
-        if counts_path.exists():
-            raw = json.loads(counts_path.read_text(encoding="utf-8"))
-            profile_counts = dict(raw.get("counts") or {})
-            domain_level3 = {
-                "human_I": int((profile_counts.get("TPH_human_hla_i") or {}).get("III") or 0),
-                "human_II": int((profile_counts.get("TPH_human_hla_ii") or {}).get("III") or 0),
-                "nonhuman_I": int((profile_counts.get("TPH_mouse_mhc_i") or {}).get("III") or 0)
-                + int((profile_counts.get("TPH_other_mhc_i") or {}).get("III") or 0),
-                "nonhuman_II": int((profile_counts.get("TPH_mouse_mhc_ii") or {}).get("III") or 0)
-                + int((profile_counts.get("TPH_other_mhc_ii") or {}).get("III") or 0),
-            }
-            domain_level4 = {
-                "human_I": int((profile_counts.get("TPH_human_hla_i") or {}).get("IV") or 0),
-                "human_II": int((profile_counts.get("TPH_human_hla_ii") or {}).get("IV") or 0),
-                "nonhuman_I": int((profile_counts.get("TPH_mouse_mhc_i") or {}).get("IV") or 0)
-                + int((profile_counts.get("TPH_other_mhc_i") or {}).get("IV") or 0),
-                "nonhuman_II": int((profile_counts.get("TPH_mouse_mhc_ii") or {}).get("IV") or 0)
-                + int((profile_counts.get("TPH_other_mhc_ii") or {}).get("IV") or 0),
-            }
+        source_summary = _scan_release_path(rel_path, domain_level3, domain_level4)
 
     if repo_pairs:
-        dom_cnt: Counter[str] = Counter()
         for r in repo_pairs:
-            vals = r.get("values") if isinstance(r.get("values"), dict) else r
-            lbl = vals.get("label") if "label" in vals else r.get("label")
-            if lbl not in (None, 1, "1", True):
-                continue
-            allele = str(vals.get("mhc.allele") or r.get("mhc_allele") or "")
-            dom = infer_mhc_domain(
-                allele, str(r.get("mhc_class") or ""), str(r.get("mhc_species") or "")
-            )
-            if dom in domain_level3:
-                dom_cnt[dom] += 1
-        for d, c in dom_cnt.items():
-            domain_level3[d] += c
+            _accumulate_pair_row_domains(r, domain_level3, domain_level4)
 
     total_l3 = sum(domain_level3.values())
     ws.latest_pair_count = total_l3
@@ -120,7 +193,7 @@ def handle_inspect_releases(
         "status": "ok",
         "release_root": str(rel_path) if rel_path else None,
         "shared_repository_pair_count": len(repo_pairs),
-        "profile_counts": profile_counts,
+        "source_summary": source_summary,
         "level_III_by_mhc_domain": domain_level3,
         "level_III_total": total_l3,
         "level_IV_by_mhc_domain": domain_level4,
@@ -305,36 +378,15 @@ def handle_verify_partition(ws: TrainerWorkspaceState, args: dict[str, Any]) -> 
     return receipt
 
 
-def handle_benchmark_audit(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict[str, Any]:
-    raw_root = args.get("experiment_root")
-    exp_root = (
-        Path(str(raw_root)).expanduser().resolve() if raw_root else ws.default_experiment_root
-    )
-    if exp_root is None or not exp_root.exists():
-        return {
-            "status": "not_found",
-            "message": "Supply an existing experiment_root containing evaluation.json artifacts.",
-        }
-    summary = aggregate_experiment_evaluations(exp_root)
-    domain_filter = args.get("target_domain")
-    if domain_filter and summary.get("status") == "ok":
-        filtered = [
-            r for r in summary.get("summary_rows", []) if r.get("target_domain") == domain_filter
-        ]
-        summary["filtered_target_domain"] = domain_filter
-        summary["summary_rows"] = filtered
-    ws.benchmark_audits.append(summary)
-    return summary
-
-
 def handle_answer_trainer_query(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict[str, Any]:
     has_evidence = bool(
         ws.inspected_releases
         or ws.materialized_workspaces
         or ws.partition_checks
         or ws.dispatches
-        or ws.benchmark_audits
         or ws.generated_embeddings_path
+        or ws.latest_checkpoint_path
+        or ws.default_checkpoint_path
     )
     if not has_evidence:
         return {
@@ -345,15 +397,13 @@ def handle_answer_trainer_query(ws: TrainerWorkspaceState, args: dict[str, Any])
     out_dir = ws.run_root / "delivery"
     out_dir.mkdir(parents=True, exist_ok=True)
     md_path = out_dir / "trainer_query_answer.md"
-    md_path.write_text(answer_md + "\n", encoding="utf-8")
+    md_path.write_text(answer_md + chr(10), encoding="utf-8")
+    ckpt = ws.latest_checkpoint_path or ws.default_checkpoint_path
     payload = {
         "schema_version": "agentic_tph.trainer_query_response.1",
         "mode": "interactive_custom_trainer_session",
         "answer_markdown": answer_md,
-        "checkpoint_paths": list(
-            args.get("checkpoint_paths")
-            or ([str(ws.latest_checkpoint_path)] if ws.latest_checkpoint_path else [])
-        ),
+        "checkpoint_paths": list(args.get("checkpoint_paths") or ([str(ckpt)] if ckpt else [])),
         "dispatch_count": len(ws.dispatches),
         "workspace_count": len(ws.materialized_workspaces),
         "answer_markdown_path": str(md_path),

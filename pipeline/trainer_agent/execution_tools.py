@@ -43,9 +43,9 @@ def handle_dispatch_job(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict
     if (
         job_type == "native_eval"
         and not params.get("checkpoint")
-        and ws.latest_checkpoint_path is not None
+        and (ws.latest_checkpoint_path or ws.default_checkpoint_path) is not None
     ):
-        params["checkpoint"] = str(ws.latest_checkpoint_path)
+        params["checkpoint"] = str(ws.latest_checkpoint_path or ws.default_checkpoint_path)
     if job_type == "native_eval" and not params.get("output_json"):
         params["output_json"] = str(
             ws.run_root / "runs" / f"eval_{len(ws.dispatches) + 1:03d}.json"
@@ -139,7 +139,11 @@ def handle_extract_and_rank(ws: TrainerWorkspaceState, args: dict[str, Any]) -> 
         }
 
     ckpt_raw = args.get("checkpoint")
-    ckpt = Path(str(ckpt_raw)).expanduser().resolve() if ckpt_raw else ws.latest_checkpoint_path
+    ckpt = (
+        Path(str(ckpt_raw)).expanduser().resolve()
+        if ckpt_raw
+        else (ws.latest_checkpoint_path or ws.default_checkpoint_path)
+    )
     if ckpt is not None and ckpt.is_dir():
         pts = sorted(p for p in ckpt.glob("*.pt") if p.name != "last.pt")
         ckpt = pts[-1] if pts else None
@@ -224,12 +228,14 @@ def _collect_verified_checkpoints(
         return list(dict.fromkeys(valid)), missing
 
     found: list[str] = []
-    if ws.latest_checkpoint_path is not None and ws.latest_checkpoint_path.is_file():
-        found.append(str(ws.latest_checkpoint_path.resolve()))
-    for audit in ws.benchmark_audits:
-        for cand in audit.get("sample_checkpoints") or []:
-            if cand and Path(str(cand)).expanduser().is_file():
-                found.append(str(Path(str(cand)).expanduser().resolve()))
+    for ckpt_cand in (ws.latest_checkpoint_path, ws.default_checkpoint_path):
+        if ckpt_cand is not None:
+            resolved = ckpt_cand.expanduser().resolve()
+            if resolved.is_file():
+                found.append(str(resolved))
+            elif resolved.is_dir():
+                for pt_file in sorted(p for p in resolved.glob("*.pt") if p.name != "last.pt"):
+                    found.append(str(pt_file.resolve()))
     if not found and ws.shared_repo is not None:
         chose_reuse = any(
             (r.get("retrain_policy_decision") or {}).get("mode") in {"REUSE", "reuse"}
@@ -288,9 +294,16 @@ def handle_publish_repository(ws: TrainerWorkspaceState, args: dict[str, Any]) -
     )
     has_emb = bool(emb_path and Path(emb_path).expanduser().is_file())
     has_tcr = bool(tcr_path and Path(tcr_path).expanduser().is_file())
-    best_map = (
-        ws.benchmark_audits[-1].get("best_by_domain_and_split", {}) if ws.benchmark_audits else {}
-    )
+    run_summaries = [
+        {
+            "run_label": d.get("run_label"),
+            "job_type": (d.get("metadata") or {}).get("job_type"),
+            "metrics": (d.get("result_summary") or {}).get("metrics")
+            or (d.get("result_summary") or {}).get("splits"),
+        }
+        for d in ws.dispatches
+        if d.get("result_summary")
+    ]
 
     ckpt_entry = ws.shared_repo.publish_slot(
         slot="predictor_checkpoints",
@@ -299,14 +312,14 @@ def handle_publish_repository(ws: TrainerWorkspaceState, args: dict[str, Any]) -
             "model_id": str(args.get("model_id") or "esm2-150M"),
             "checkpoint_uris": checkpoint_uris,
             "trained_pair_count": int(args.get("trained_pair_count") or ws.latest_pair_count),
-            "best_by_domain_and_split": best_map,
+            "run_summaries": run_summaries,
             "selection_rationale": str(args.get("selection_rationale") or ""),
         },
         summary={
             "model_id": str(args.get("model_id") or "esm2-150M"),
             "checkpoint_count": len(checkpoint_uris),
             "trained_pair_count": int(args.get("trained_pair_count") or ws.latest_pair_count),
-            "domains_summarized": len(best_map),
+            "evaluated_run_count": len(run_summaries),
         },
     )
     emb_entry: dict[str, Any] | None = None
@@ -404,7 +417,6 @@ def handle_submit(ws: TrainerWorkspaceState, args: dict[str, Any]) -> dict[str, 
         "generated_tcr_rankings_path": str(ws.generated_tcr_rankings_path)
         if ws.generated_tcr_rankings_path
         else None,
-        "benchmark_audit_count": len(ws.benchmark_audits),
         "repository_synced": ws.repository_synced,
     }
     atomic_write_json(delivery_path, payload)

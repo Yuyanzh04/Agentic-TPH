@@ -162,47 +162,6 @@ def command_rank_tcrs(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
-def command_summarize_seeds(args: argparse.Namespace) -> dict[str, Any]:
-    import numpy as np
-
-    paths = [Path(p).expanduser().resolve() for p in args.eval_jsons]
-    per_split_metrics: dict[str, dict[str, list[float]]] = {}
-    checkpoints: list[str] = []
-    for p in paths:
-        doc = json.loads(p.read_text(encoding="utf-8"))
-        if doc.get("checkpoint"):
-            checkpoints.append(str(doc["checkpoint"]))
-        splits_obj = doc.get("splits") or {}
-        for split_name, metrics in splits_obj.items():
-            if not isinstance(metrics, dict):
-                continue
-            bucket = per_split_metrics.setdefault(str(split_name), {})
-            for m_key, m_val in metrics.items():
-                if isinstance(m_val, (int, float)) and not isinstance(m_val, bool):
-                    val_f = float(m_val)
-                    if not np.isnan(val_f):
-                        bucket.setdefault(str(m_key), []).append(val_f)
-
-    aggregated: dict[str, dict[str, dict[str, float | int]]] = {}
-    for split_name, metric_lists in sorted(per_split_metrics.items()):
-        aggregated[split_name] = {}
-        for m_key, vals in sorted(metric_lists.items()):
-            arr = np.asarray(vals, dtype=np.float64)
-            ddof = 1 if arr.size >= 2 else 0
-            aggregated[split_name][m_key] = {
-                "n_seeds": int(arr.size),
-                "mean": round(float(np.mean(arr)), 6),
-                "std": round(float(np.std(arr, ddof=ddof)), 6),
-            }
-    return {
-        "status": "ok",
-        "seed_count": len(paths),
-        "eval_files": [str(p) for p in paths],
-        "checkpoints": checkpoints,
-        "splits": aggregated,
-    }
-
-
 def _command_handlers() -> dict[str, Any]:
     return {
         "materialize-workspace": command_materialize_workspace,
@@ -210,7 +169,6 @@ def _command_handlers() -> dict[str, Any]:
         "eval": command_eval,
         "embed-pmhc": command_embed_pmhc,
         "rank-tcrs": command_rank_tcrs,
-        "summarize-seeds": command_summarize_seeds,
     }
 
 
@@ -225,9 +183,7 @@ def read_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 def main() -> int:
     args = read_arguments()
     is_main_process = int(os.environ.get("RANK", "0")) == 0
-    output_json = (
-        getattr(args, "output_json", None) if args.command in {"eval", "summarize-seeds"} else None
-    )
+    output_json = getattr(args, "output_json", None) if args.command == "eval" else None
     if args.command == "eval":
         if output_json is not None:
             out_file = Path(output_json)
@@ -242,8 +198,6 @@ def main() -> int:
         out_dir = Path(args.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         resolved_path = out_dir / "materialize_requested_config.json"
-    elif args.command == "summarize-seeds":
-        resolved_path = None
     elif args.command in {"embed-pmhc", "rank-tcrs"}:
         target_out = Path(args.output_npz if args.command == "embed-pmhc" else args.output_jsonl)
         target_out.parent.mkdir(parents=True, exist_ok=True)

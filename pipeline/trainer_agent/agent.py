@@ -8,13 +8,13 @@ from pathlib import Path
 from typing import Any
 
 from connectors.chat_json_client import ChatJsonClient
-from pipeline.workspace.store import SharedRepository
 from pipeline.workspace.runtime import (
     ToolDefinition,
     ToolLoopAgentRuntime,
     load_external_tools,
     resolve_agent_clients,
 )
+from pipeline.workspace.store import SharedRepository
 
 from .prompts import SYSTEM_PROMPT
 from .tools import TrainerWorkspaceState, build_trainer_tools
@@ -25,7 +25,7 @@ class TrainerAgentConfig:
     run_root: Path
     env_file: Path | None = None
     release_root: Path | None = None
-    experiment_root: Path | None = None
+    checkpoint_path: Path | None = None
     embeddings_root: Path | None = None
     tcr_rankings_path: Path | None = None
     asset_root: Path | None = None
@@ -62,8 +62,8 @@ class TrainerAgent:
             default_release_root=config.release_root.expanduser().resolve()
             if config.release_root
             else None,
-            default_experiment_root=config.experiment_root.expanduser().resolve()
-            if config.experiment_root
+            default_checkpoint_path=config.checkpoint_path.expanduser().resolve()
+            if config.checkpoint_path
             else None,
             default_embeddings_root=config.embeddings_root.expanduser().resolve()
             if config.embeddings_root
@@ -94,8 +94,8 @@ class TrainerAgent:
             "default_release_root": str(self.workspace.default_release_root)
             if self.workspace.default_release_root
             else None,
-            "default_experiment_root": str(self.workspace.default_experiment_root)
-            if self.workspace.default_experiment_root
+            "default_checkpoint_path": str(self.workspace.default_checkpoint_path)
+            if self.workspace.default_checkpoint_path
             else None,
             "default_asset_root": str(self.workspace.default_asset_root)
             if self.workspace.default_asset_root
@@ -114,7 +114,6 @@ class TrainerAgent:
                     "verify_partition_and_leakage",
                     "dispatch_trainer_job",
                     "extract_and_rank_for_recommender",
-                    "benchmark_unseen_and_transfer",
                     "compare_trainer_runs",
                     "answer_trainer_query",
                     "publish_trainer_repository_state",
