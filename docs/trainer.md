@@ -36,7 +36,7 @@ Place `facebook/esm2_t30_150M_UR50D` weights under `<asset_root>/esm2-150M/` alo
 }
 ```
 
-Evaluate any checkpoint on a standalone CSV (`--test-csv`) or workspace directory (`--data-dir`):
+Evaluate any checkpoint (including pretrained directories from [`AI4Immu/Agentic-TPH`](https://huggingface.co/AI4Immu/Agentic-TPH)) on a standalone CSV (`--test-csv`, such as benchmark splits from [`datasets/AI4Immu/Agentic-TPH`](https://huggingface.co/datasets/AI4Immu/Agentic-TPH)) or workspace directory (`--data-dir`):
 
 ```bash
 python scripts/run_trainer_native.py eval \

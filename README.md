@@ -3,6 +3,8 @@
 [![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](pyproject.toml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
 [![Scope: Pan-MHC I & II](https://img.shields.io/badge/MHC-Human%20%26%20Non--Human%20Class%20I%2FII-0ea5e9.svg)](docs/architecture.md)
+[![Dataset: AI4Immu/Agentic-TPH](https://img.shields.io/badge/%F0%9F%A4%97%20Dataset-AI4Immu%2FAgentic--TPH-f59e0b.svg)](https://huggingface.co/datasets/AI4Immu/Agentic-TPH)
+[![Models: AI4Immu/Agentic-TPH](https://img.shields.io/badge/%F0%9F%A4%97%20Models-AI4Immu%2FAgentic--TPH-f59e0b.svg)](https://huggingface.co/AI4Immu/Agentic-TPH)
 
 **Agentic-TPH** is an autonomous multi-agent framework for continuous T-cell receptor (TCR)–peptide–major histocompatibility complex (pMHC) data curation, binding prediction, and experimental target prioritization across human and non-human MHC classes I and II. Three domain-specialized agents—**Curator**, **Trainer**, and **Recommender**—coordinate around a versioned **Shared Workspace** to connect newly published immunology studies with updated predictors and candidate experiments.
 
@@ -46,7 +48,7 @@ cp .env.example .env
 pytest -q
 ```
 
-Configure LLM API credentials (`*_API_BASE`, `*_API_KEY`, `*_MODEL`) in `.env` before running LLM-driven agents. For predictor training and embedding extraction, place pretrained [`facebook/esm2_t30_150M_UR50D`](https://huggingface.co/facebook/esm2_t30_150M_UR50D) weights under `./data/trainer_assets/esm2-150M/` alongside `./data/trainer_assets/manifest.json` (see [docs/trainer.md](docs/trainer.md)).
+Configure LLM API credentials (`*_API_BASE`, `*_API_KEY`, `*_MODEL`) in `.env` before running LLM-driven agents. For predictor training and embedding extraction, place upstream [`facebook/esm2_t30_150M_UR50D`](https://huggingface.co/facebook/esm2_t30_150M_UR50D) weights under `./data/trainer_assets/esm2-150M/` alongside `./data/trainer_assets/manifest.json` (see [docs/trainer.md](docs/trainer.md)). Curated `TPH26` datasets/benchmarks and fine-tuned Agentic-TPH predictors are hosted on Hugging Face at [`datasets/AI4Immu/Agentic-TPH`](https://huggingface.co/datasets/AI4Immu/Agentic-TPH) and [`AI4Immu/Agentic-TPH`](https://huggingface.co/AI4Immu/Agentic-TPH).
 
 ## Quick Start
 
@@ -169,11 +171,13 @@ Agentic-TPH/
 
 ## Documentation & Data Availability
 
+- **[Curated Dataset & Benchmarks (`datasets/AI4Immu/Agentic-TPH`)](https://huggingface.co/datasets/AI4Immu/Agentic-TPH)** — Curated four-domain `TPH26` positive records (`Levels I`–`IV` across human HLA-I/II and non-human MHC-I/II) and held-out evaluation benchmarks (`IMMREP23`, `IMMREP25`, unseen-peptide edit-distance shells, and cross-domain within-MHC 1:1 balanced splits).
+- **[Pretrained Predictors (`AI4Immu/Agentic-TPH`)](https://huggingface.co/AI4Immu/Agentic-TPH)** — Fine-tuned `ESM2-150M` checkpoints (`all_domains_level3`, `all_domains_level4`, and `domain_predictors_level3/{human_hla_i,human_hla_ii,nonhuman_mhc_i,nonhuman_mhc_ii}`) with `resolved_config.json`.
 - **[Architecture & Shared Workspace](docs/architecture.md)** — Six-slot state contract, workflow orchestration, custom `@agent_tool` plugins, and `FunctionLLMClient`.
 - **[Curator Guide](docs/curator.md)** & **[Data Contract](docs/curator/data_contract.md)** — Multi-source extraction, sequence literal grounding, positivity criteria, and open-access / licensed TDM provider (`CURATOR_DOCUMENT_PROVIDER`) configuration.
 - **[Trainer Guide](docs/trainer.md)** — Sequence tiers (`Levels I`–`IV`), receptor-cluster splitting, within-MHC balanced negative pairing, and backbone asset manifest format.
 - **[Recommender Guide](docs/recommender.md)** — Author disambiguation, coauthor-masked holdout validation, layer-30 representation verification, and visual report synthesis.
-- **[Verification & Data/Checkpoint Guide](docs/reproducibility.md)** — Input/output schemas and access details for curated pan-MHC dataset releases and fine-tuned `ESM2-150M` checkpoints.
+- **[Verification & Data/Checkpoint Guide](docs/reproducibility.md)** — Input/output schemas and CLI usage with the `AI4Immu/Agentic-TPH` dataset and pretrained predictors.
 
 By default, Curator retrieves metadata from public indexes and full text/tables from open-access repositories (`Europe PMC`, `Zenodo`, `GitHub`, `NCBI GEO`, `Figshare`, `IEDB`, `VDJdb`, `McPAS-TCR`) or local files; subscription publisher access requires user-supplied files or an institutionally licensed `DocumentAcquisitionProvider` in compliance with applicable copyright and publisher Terms of Service.
 
