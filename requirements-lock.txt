@@ -1,0 +1,23 @@
+# Exact pinned Python 3.11 package versions used in Agentic-TPH v1.0.0 verification
+# CUDA 12.4 hosts: pip install --extra-index-url https://download.pytorch.org/whl/cu124 -r requirements-lock.txt
+beautifulsoup4==4.15.0
+cairosvg==2.9.0
+certifi==2026.7.22
+numpy==1.24.3
+openpyxl==3.1.5
+pandas==2.3.3
+pdfplumber==0.11.9
+pillow==11.3.0
+pyarrow==18.1.0
+PyMuPDF==1.28.2
+pypdf==6.16.1
+pypdfium2==5.13.0
+pytest==8.4.2
+python-dotenv==1.2.2
+requests==2.34.2
+ruff==0.16.3
+scikit-learn==1.3.0
+torch==2.5.1
+tqdm==4.70.0
+transformers==4.36.2
+xlrd==2.0.2

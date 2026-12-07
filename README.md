@@ -41,7 +41,7 @@ cd Agentic-TPH
 
 python3.11 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt  # or: pip install -r requirements-lock.txt for pinned versions
 cp .env.example .env
 
 # Run offline contract test suite (~10s, no API keys or GPU required)
@@ -172,7 +172,7 @@ Agentic-TPH/
 ## Documentation & Data Availability
 
 - **[Curated Dataset & Benchmarks (`datasets/AI4Immu/Agentic-TPH`)](https://huggingface.co/datasets/AI4Immu/Agentic-TPH)** — Curated four-domain `TPH26` positive records (`Levels I`–`IV` across human HLA-I/II and non-human MHC-I/II) and held-out evaluation benchmarks (`IMMREP23`, `IMMREP25`, unseen-peptide edit-distance shells, and cross-domain within-MHC 1:1 balanced splits).
-- **[Pretrained Predictors (`AI4Immu/Agentic-TPH`)](https://huggingface.co/AI4Immu/Agentic-TPH)** — Fine-tuned `ESM2-150M` checkpoints (`all_domains_level3`, `all_domains_level4`, and `domain_predictors_level3/{human_hla_i,human_hla_ii,nonhuman_mhc_i,nonhuman_mhc_ii}`) with `resolved_config.json`.
+- **[Pretrained Predictors (`AI4Immu/Agentic-TPH`)](https://huggingface.co/AI4Immu/Agentic-TPH)** — Fine-tuned `ESM2-150M` checkpoints (`all_domains_level3`, `all_domains_level4`, `domain_predictors_level3/{human_hla_i,human_hla_ii,nonhuman_mhc_i,nonhuman_mhc_ii}`, and `domain_predictors_level4/{human_hla_i,human_hla_ii,nonhuman_mhc_i,nonhuman_mhc_ii}`) with `resolved_config.json`.
 - **[Architecture & Shared Workspace](docs/architecture.md)** — Six-slot state contract, workflow orchestration, custom `@agent_tool` plugins, and `FunctionLLMClient`.
 - **[Curator Guide](docs/curator.md)** & **[Data Contract](docs/curator/data_contract.md)** — Multi-source extraction, sequence literal grounding, positivity criteria, and open-access / licensed TDM provider (`CURATOR_DOCUMENT_PROVIDER`) configuration.
 - **[Trainer Guide](docs/trainer.md)** — Sequence tiers (`Levels I`–`IV`), receptor-cluster splitting, within-MHC balanced negative pairing, and backbone asset manifest format.
