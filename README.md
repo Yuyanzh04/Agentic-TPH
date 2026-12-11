@@ -3,12 +3,21 @@
 [![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](pyproject.toml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
 [![Scope: Pan-MHC I & II](https://img.shields.io/badge/MHC-Human%20%26%20Non--Human%20Class%20I%2FII-0ea5e9.svg)](docs/architecture.md)
+[![Web Portal: Agentic-TPH](https://img.shields.io/badge/Web%20Portal-ustc--ai4immu.com%2Fagentic--tph-0f766e.svg)](http://www.ustc-ai4immu.com/agentic-tph)
 [![Dataset: AI4Immu/Agentic-TPH](https://img.shields.io/badge/%F0%9F%A4%97%20Dataset-AI4Immu%2FAgentic--TPH-f59e0b.svg)](https://huggingface.co/datasets/AI4Immu/Agentic-TPH)
 [![Models: AI4Immu/Agentic-TPH](https://img.shields.io/badge/%F0%9F%A4%97%20Models-AI4Immu%2FAgentic--TPH-f59e0b.svg)](https://huggingface.co/AI4Immu/Agentic-TPH)
 
 **Agentic-TPH** is an autonomous multi-agent framework for continuous T-cell receptor (TCR)–peptide–major histocompatibility complex (pMHC) data curation, binding prediction, and experimental target prioritization across human and non-human MHC classes I and II. Three domain-specialized agents—**Curator**, **Trainer**, and **Recommender**—coordinate around a versioned **Shared Workspace** to connect newly published immunology studies with updated predictors and candidate experiments.
 
 ![Agentic-TPH Overview](./assets/overview.png)
+
+## Online Web Portal
+
+An interactive web portal (English / 中文) is hosted at **[http://www.ustc-ai4immu.com/agentic-tph](http://www.ustc-ai4immu.com/agentic-tph)** for browser-based pan-MHC TCR screening, literature exploration, and dataset access without local setup:
+
+- **Workspace (`/agentic-tph/research`)** — Screen peptide–MHC targets across human (`HLA-I`, `HLA-II`) and non-human (`Mouse MHC-I/II`, `Rhesus MHC-I`) alleles with domain-matched `ESM2-150M` (`Level III`) predictors over species-isolated paired $\alpha\beta$ CDR3 pools, inspect full-pool score distributions and source assay records, export ranked candidates (`CSV`), verify paired CDR3 evidence, and subscribe to target updates.
+- **Overview & Benchmark Explorer (`/agentic-tph/`)** — Compare `Hi-TPH`, `TPH25`, and `TPH26` across `Levels I`–`IV` and explore interactive `AUROC` and `AUPRC` benchmarks (`IMMREP23`, `IMMREP25`, and unseen-peptide edit-distance shells).
+- **Literature & Releases (`/agentic-tph/literature`, `/agentic-tph/updates`)** — Search curated publications by DOI, PMID, or keywords, inspect longitudinal release timelines, and download `TPH26` datasets, benchmark sets, and species TCR pools.
 
 ## Architecture Overview
 
@@ -171,6 +180,7 @@ Agentic-TPH/
 
 ## Documentation & Data Availability
 
+- **[Online Web Portal (`ustc-ai4immu.com/agentic-tph`)](http://www.ustc-ai4immu.com/agentic-tph)** — Interactive pan-MHC TCR candidate screening, experimental evidence lookup, indexed literature search, benchmark explorer, and `TPH26` release downloads.
 - **[Curated Dataset & Benchmarks (`datasets/AI4Immu/Agentic-TPH`)](https://huggingface.co/datasets/AI4Immu/Agentic-TPH)** — Curated four-domain `TPH26` positive records (`Levels I`–`IV` across human HLA-I/II and non-human MHC-I/II) and held-out evaluation benchmarks (`IMMREP23`, `IMMREP25`, unseen-peptide edit-distance shells, and cross-domain within-MHC 1:1 balanced splits).
 - **[Pretrained Predictors (`AI4Immu/Agentic-TPH`)](https://huggingface.co/AI4Immu/Agentic-TPH)** — Fine-tuned `ESM2-150M` checkpoints (`all_domains_level3`, `all_domains_level4`, `domain_predictors_level3/{human_hla_i,human_hla_ii,nonhuman_mhc_i,nonhuman_mhc_ii}`, and `domain_predictors_level4/{human_hla_i,human_hla_ii,nonhuman_mhc_i,nonhuman_mhc_ii}`) with `resolved_config.json`.
 - **[Architecture & Shared Workspace](docs/architecture.md)** — Six-slot state contract, workflow orchestration, custom `@agent_tool` plugins, and `FunctionLLMClient`.
