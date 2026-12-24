@@ -1,0 +1,72 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentic-tph"
+version = "1.0.0"
+description = "Continual evolution of TCR-pMHC binding prediction with a multi-agent virtual dry-wet loop"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "cairosvg>=2.7,<3.0",
+  "certifi>=2024.2.2",
+  "numpy>=1.24,<2.0",
+  "openpyxl>=3.1,<4.0",
+  "pandas>=2.2,<3.0",
+  "pdfplumber>=0.11.9,<0.12",
+  "pillow>=10.0,<12.0",
+  "pyarrow>=18,<19",
+  "PyMuPDF>=1.28.2,<1.29.0",
+  "pypdfium2>=5.13,<6",
+  "python-dotenv>=1.0,<2.0",
+  "requests>=2.32,<3.0",
+  "scikit-learn>=1.3,<2.0",
+  "torch>=2.4,<3.0",
+  "transformers>=4.36,<5.0",
+  "xlrd>=2.0,<3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3,<9.0",
+  "ruff>=0.6,<1.0",
+]
+exp = [
+  "networkx>=3.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["connectors*", "core_engine*", "pipeline*", "scripts*"]
+
+[tool.setuptools.package-data]
+pipeline = ["**/*.md", "**/*.toml", "**/*.json"]
+core_engine = ["**/*.json", "**/*.toml"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+addopts = "--strict-markers"
+markers = [
+  "core: shared runtime, prediction, or structural tests",
+  "curator: Curator collection, normalization, provenance, and source tests",
+  "trainer: Trainer data, split, negative-sampling, and predictor loop tests",
+  "recommendation: Recommender ranking, report, and delivery tests",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = ["data", "runs", ".venv"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/**/*.py" = ["E402"]
+"exp/**/*.py" = ["E402"]
